@@ -7,4 +7,7 @@
     <string name="widget_no_reminder_title">暂无启用提醒</string>
     <string name="widget_today_reminders_name">今日提醒</string>
     <string name="widget_today_reminders_empty">今天还没有提醒</string>
+    <string name="widget_action_open">打开</string>
+    <string name="widget_action_enable">启用</string>
+    <string name="widget_action_disable">停用</string>
 </resources>

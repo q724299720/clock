@@ -9,30 +9,40 @@ import com.smartclock.R
 
 class TodayReminderWidgetProvider : AppWidgetProvider() {
 
+    override fun onEnabled(context: Context) {
+        WidgetPresenceCache.refresh(context)
+    }
+
+    override fun onDisabled(context: Context) {
+        WidgetPresenceCache.refresh(context)
+    }
+
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        WidgetPresenceCache.refresh(context)
+    }
+
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
         appWidgetIds: IntArray
     ) {
-        appWidgetIds.forEach { appWidgetId ->
-            appWidgetManager.updateAppWidget(appWidgetId, buildRemoteViews(context))
-        }
+        WidgetPresenceCache.refresh(context)
+        WidgetUpdater.updateAll(context, force = true)
     }
 
     companion object {
-        fun updateAll(context: Context) {
+        fun updateAll(context: Context, lines: List<TodayWidgetLine>) {
             val appWidgetManager = AppWidgetManager.getInstance(context)
             val componentName = ComponentName(context, TodayReminderWidgetProvider::class.java)
             val ids = appWidgetManager.getAppWidgetIds(componentName)
             if (ids.isEmpty()) return
             ids.forEach { appWidgetId ->
-                appWidgetManager.updateAppWidget(appWidgetId, buildRemoteViews(context))
+                appWidgetManager.updateAppWidget(appWidgetId, buildRemoteViews(context, lines))
             }
         }
 
-        private fun buildRemoteViews(context: Context): RemoteViews {
+        private fun buildRemoteViews(context: Context, lines: List<TodayWidgetLine>): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_today_reminders)
-            val lines = WidgetDataLoader.loadTodayReminders(context)
             val pendingIntent = WidgetDataLoader.buildLaunchPendingIntent(context)
             val lineIds = listOf(
                 R.id.widget_today_line1,

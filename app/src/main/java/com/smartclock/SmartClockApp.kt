@@ -8,8 +8,11 @@ import android.content.Context
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.smartclock.data.local.SessionStore
+import com.smartclock.data.repository.AlarmLogRepository
+import com.smartclock.data.repository.AlarmRepository
 import com.smartclock.data.repository.DeletedAlarmRepository
 import com.smartclock.data.sync.SyncScheduler
+import com.smartclock.data.sync.SyncStateStore
 import com.smartclock.data.sync.SyncTriggerSource
 import com.smartclock.service.ActiveAlarmCoordinator
 import com.smartclock.widget.WidgetUpdater
@@ -29,16 +32,17 @@ class SmartClockApp : Application(), Configuration.Provider {
     @Inject lateinit var sessionStore: SessionStore
     @Inject lateinit var activeAlarmCoordinator: ActiveAlarmCoordinator
     @Inject lateinit var deletedAlarmRepository: DeletedAlarmRepository
+    @Inject lateinit var alarmRepository: AlarmRepository
+    @Inject lateinit var alarmLogRepository: AlarmLogRepository
+    @Inject lateinit var syncStateStore: SyncStateStore
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannels()
-        syncScheduler.ensurePeriodicSync()
-        syncScheduler.scheduleImmediateSync(SyncTriggerSource.APP_START)
         cleanupDeletedAlarms()
-        restoreEnabledAlarms()
+        initializeSyncAndRestore()
     }
 
     override val workManagerConfiguration: Configuration
@@ -54,7 +58,7 @@ class SmartClockApp : Application(), Configuration.Provider {
             getString(R.string.channel_alarm_name),
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "\u95f9\u949f\u89e6\u53d1\u540e\u7684\u5f3a\u63d0\u9192\u901a\u77e5"
+            description = "闹钟触发后的强提醒通知"
             enableVibration(true)
             setBypassDnd(true)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
@@ -76,19 +80,44 @@ class SmartClockApp : Application(), Configuration.Provider {
             getString(R.string.channel_countdown_name),
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "\u5012\u8ba1\u65f6\u8fd0\u884c\u4e2d\u7684\u5e38\u9a7b\u901a\u77e5"
+            description = "倒计时运行中的常驻通知"
             setSound(null, null)
         }
 
         nm.createNotificationChannels(listOf(alarmChannel, reminderChannel, countdownChannel))
     }
 
-    private fun restoreEnabledAlarms() {
+    private fun initializeSyncAndRestore() {
         appScope.launch {
             val userId = sessionStore.userIdFlow.first()
-            activeAlarmCoordinator.restoreForUser(userId)
-            WidgetUpdater.updateAll(applicationContext)
+            if (userId > 0L) {
+                syncScheduler.ensurePeriodicSync()
+                if (shouldScheduleStartupSync(userId)) {
+                    syncScheduler.scheduleImmediateSync(SyncTriggerSource.APP_START)
+                }
+            } else {
+                syncScheduler.cancelAllSync()
+            }
+
+            if (shouldPerformDailyReconcile()) {
+                activeAlarmCoordinator.restoreAllForUser(userId)
+                WidgetUpdater.updateAll(applicationContext, force = true)
+            }
         }
+    }
+
+    private suspend fun shouldScheduleStartupSync(userId: Long): Boolean {
+        if (userId <= 0L) return false
+        if (alarmRepository.countPendingUpserts(userId) > 0) return true
+        if (alarmRepository.countPendingDeletes(userId) > 0) return true
+        if (alarmLogRepository.countPending(userId) > 0) return true
+        val lastSuccessAt = syncStateStore.stateFlow.first().lastSuccessAt ?: return true
+        return System.currentTimeMillis() - lastSuccessAt >= STARTUP_SYNC_STALE_MS
+    }
+
+    private suspend fun shouldPerformDailyReconcile(): Boolean {
+        val lastFullRestoreAt = syncStateStore.lastFullRestoreAt() ?: return true
+        return System.currentTimeMillis() - lastFullRestoreAt >= FULL_RESTORE_INTERVAL_MS
     }
 
     private fun cleanupDeletedAlarms() {
@@ -101,5 +130,7 @@ class SmartClockApp : Application(), Configuration.Provider {
         const val CHANNEL_ALARM = "channel_alarm_v2"
         const val CHANNEL_REMINDER = "channel_reminder_v1"
         const val CHANNEL_COUNTDOWN = "channel_countdown"
+        private const val STARTUP_SYNC_STALE_MS = 2 * 60 * 60 * 1000L
+        private const val FULL_RESTORE_INTERVAL_MS = 24 * 60 * 60 * 1000L
     }
 }

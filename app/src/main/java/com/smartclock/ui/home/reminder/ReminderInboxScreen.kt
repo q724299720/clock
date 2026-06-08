@@ -2,12 +2,14 @@ package com.smartclock.ui.home.reminder
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,7 +50,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -64,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartclock.domain.model.Alarm
 import com.smartclock.domain.model.AlarmType
 import com.smartclock.domain.model.CalendarType
@@ -80,6 +82,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 private enum class ReminderTimeFilter(val label: String) {
@@ -115,8 +118,8 @@ fun ReminderInboxScreen(
     modifier: Modifier = Modifier,
     vm: AlarmViewModel = hiltViewModel()
 ) {
-    val alarms by vm.alarms.collectAsState()
-    val countdownRuntime by vm.countdownRuntime.collectAsState()
+    val alarms by vm.alarms.collectAsStateWithLifecycle()
+    val countdownRuntime by vm.countdownRuntime.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var timeFilter by rememberSaveable { mutableStateOf(ReminderTimeFilter.ALL) }
@@ -127,6 +130,21 @@ fun ReminderInboxScreen(
     var showMoreMenu by rememberSaveable { mutableStateOf(false) }
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    val now by produceState(
+        initialValue = System.currentTimeMillis(),
+        countdownRuntime?.alarmId,
+        countdownRuntime?.status,
+        countdownRuntime?.endAt,
+        countdownRuntime?.remainingSec
+    ) {
+        value = System.currentTimeMillis()
+        if (countdownRuntime?.status == CountdownStatus.RUNNING) {
+            while (true) {
+                delay(1000)
+                value = System.currentTimeMillis()
+            }
+        }
+    }
 
     LaunchedEffect(vm) {
         vm.events.collectLatest { event ->
@@ -169,14 +187,13 @@ fun ReminderInboxScreen(
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 20.dp, vertical = 16.dp)
         ) {
             ReminderHeader(
                 enabledCount = enabledCount,
@@ -275,6 +292,7 @@ fun ReminderInboxScreen(
                         items(section.alarms, key = { it.id }) { alarm ->
                             ReminderCardCompact(
                                 alarm = alarm,
+                                now = now,
                                 countdownRuntime = countdownRuntime?.takeIf { it.alarmId == alarm.id },
                                 selectionMode = selectionMode,
                                 selected = alarm.id in selectedIds,
@@ -498,10 +516,11 @@ private fun EmptyReminderState(modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ReminderCardCompact(
     alarm: Alarm,
+    now: Long,
     countdownRuntime: CountdownRuntime?,
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit,
@@ -514,26 +533,10 @@ private fun ReminderCardCompact(
     selected: Boolean = false,
     showActions: Boolean = true
 ) {
-    val now by produceState(
-        initialValue = System.currentTimeMillis(),
-        countdownRuntime?.alarmId,
-        countdownRuntime?.status,
-        countdownRuntime?.endAt,
-        countdownRuntime?.remainingSec
-    ) {
-        value = System.currentTimeMillis()
-        if (countdownRuntime?.status == CountdownStatus.RUNNING) {
-            while (true) {
-                kotlinx.coroutines.delay(1000)
-                value = System.currentTimeMillis()
-            }
-        }
-    }
-
     var showActionsMenu by remember(alarm.id) { mutableStateOf(false) }
     val supportsNextActions = alarm.type != AlarmType.ONCE && alarm.type != AlarmType.COUNTDOWN
     val dividerHeight = 42.dp
-    val timeAreaWidth = if (alarm.type == AlarmType.COUNTDOWN) 136.dp else 128.dp
+    val timeAreaWidth = if (alarm.type == AlarmType.COUNTDOWN) 132.dp else 118.dp
     val timeFontSize = if (alarm.type == AlarmType.COUNTDOWN) 22.sp else 31.5.sp
     val timeLineHeight = if (alarm.type == AlarmType.COUNTDOWN) 24.sp else 31.5.sp
 
@@ -580,7 +583,9 @@ private fun ReminderCardCompact(
             }
 
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .widthIn(min = 0.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -656,7 +661,7 @@ private fun ReminderCardCompact(
 
                 Box(
                     modifier = Modifier
-                        .padding(horizontal = 10.dp)
+                        .padding(horizontal = 8.dp)
                         .width(1.dp)
                         .height(dividerHeight)
                         .background(
@@ -666,12 +671,15 @@ private fun ReminderCardCompact(
                 )
 
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .widthIn(min = 0.dp),
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = alarm.title.ifBlank {
@@ -681,8 +689,7 @@ private fun ReminderCardCompact(
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            overflow = TextOverflow.Ellipsis
                         )
 
                         Surface(
@@ -694,7 +701,7 @@ private fun ReminderCardCompact(
                             Text(
                                 text = alarmTypeLabel(alarm),
                                 style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                             )
                         }
                     }
@@ -713,7 +720,7 @@ private fun ReminderCardCompact(
             if (!selectionMode) {
                 Box(
                     modifier = Modifier
-                        .width(56.dp)
+                        .width(52.dp)
                         .padding(start = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -737,301 +744,6 @@ private fun ReminderCardCompact(
         }
     }
 }
-
-/*
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun ReminderCard(
-    alarm: Alarm,
-    countdownRuntime: CountdownRuntime?,
-    onToggle: (Boolean) -> Unit,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    onLongPress: () -> Unit = {},
-    onSkipToday: (() -> Unit)? = null,
-    onEditNext: (() -> Unit)? = null,
-    onDelete: (() -> Unit)? = null,
-    selectionMode: Boolean = false,
-    selected: Boolean = false,
-    showActions: Boolean = true
-) {
-    val now by produceState(
-        initialValue = System.currentTimeMillis(),
-        countdownRuntime?.alarmId,
-        countdownRuntime?.status,
-        countdownRuntime?.endAt,
-        countdownRuntime?.remainingSec
-    ) {
-        value = System.currentTimeMillis()
-        if (countdownRuntime?.status == CountdownStatus.RUNNING) {
-            while (true) {
-                kotlinx.coroutines.delay(1000)
-                value = System.currentTimeMillis()
-            }
-        }
-    }
-
-    var showActionsMenu by remember(alarm.id) { mutableStateOf(false) }
-    val supportsNextActions = alarm.type != AlarmType.ONCE && alarm.type != AlarmType.COUNTDOWN
-    val dividerHeight = 42.dp
-    val timeAreaWidth = if (alarm.type == AlarmType.COUNTDOWN) 126.dp else 112.dp
-    val timeFontSize = if (alarm.type == AlarmType.COUNTDOWN) 22.sp else 31.5.sp
-    val timeLineHeight = if (alarm.type == AlarmType.COUNTDOWN) 24.sp else 31.5.sp
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongPress),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.82f)
-        ),
-        shadowElevation = 3.dp
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (selectionMode) {
-                    Surface(
-                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .padding(8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                }
-
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = if (selectionMode) 0.dp else 60.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(timeAreaWidth)
-                            .height(dividerHeight),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Text(
-                            text = timeText(alarm, countdownRuntime, now),
-                            style = TimeDisplayStyle.copy(
-                                fontSize = timeFontSize,
-                                lineHeight = timeLineHeight
-                            ),
-                            color = if (alarm.enabled) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1,
-                            textAlign = TextAlign.Start
-                        )
-                        if (!selectionMode && showActions) {
-                            Box(modifier = Modifier.align(Alignment.TopEnd)) {
-                                Surface(
-                                    modifier = Modifier.combinedClickable(onClick = { showActionsMenu = true }),
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.MoreVert,
-                                        contentDescription = "鏇村",
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = showActionsMenu,
-                                    onDismissRequest = { showActionsMenu = false }
-                                ) {
-                                    if (supportsNextActions && onSkipToday != null) {
-                                        DropdownMenuItem(
-                                            text = { Text("璺宠繃浠婂ぉ") },
-                                            onClick = {
-                                                showActionsMenu = false
-                                                onSkipToday()
-                                            }
-                                        )
-                                    }
-                                    if (supportsNextActions && onEditNext != null) {
-                                        DropdownMenuItem(
-                                            text = { Text("浠呮湰娆′慨鏀?) },
-                                            onClick = {
-                                                showActionsMenu = false
-                                                onEditNext()
-                                            }
-                                        )
-                                    }
-                                    if (onDelete != null) {
-                                        DropdownMenuItem(
-                                            text = { Text("鍒犻櫎") },
-                                            onClick = {
-                                                showActionsMenu = false
-                                                onDelete()
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 10.dp)
-                            .width(1.dp)
-                            .height(dividerHeight)
-                            .background(
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
-                                RoundedCornerShape(999.dp)
-                            )
-                    )
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = alarm.title.ifBlank {
-                                    if (alarm.type == AlarmType.COUNTDOWN) "倒计时" else "闹钟"
-                                },
-                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, lineHeight = 18.sp),
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                                contentColor = MaterialTheme.colorScheme.primary,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                            ) {
-                                Text(
-                                    text = alarmTypeLabel(alarm),
-                                    style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = reminderSubtitle(alarm, countdownRuntime, now),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 10.sp, lineHeight = 13.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            if (!selectionMode) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(52.dp),
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    if (showActions) {
-                        Box {
-                            Surface(
-                                modifier = Modifier.combinedClickable(onClick = { showActionsMenu = true }),
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "更多",
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showActionsMenu,
-                                onDismissRequest = { showActionsMenu = false }
-                            ) {
-                                if (supportsNextActions && onSkipToday != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("跳过今天") },
-                                        onClick = {
-                                            showActionsMenu = false
-                                            onSkipToday()
-                                        }
-                                    )
-                                }
-                                if (supportsNextActions && onEditNext != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("仅本次修改") },
-                                        onClick = {
-                                            showActionsMenu = false
-                                            onEditNext()
-                                        }
-                                    )
-                                }
-                                if (onDelete != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("删除") },
-                                        onClick = {
-                                            showActionsMenu = false
-                                            onDelete()
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-                    Switch(
-                        checked = alarm.enabled,
-                        onCheckedChange = onToggle,
-                        modifier = Modifier.graphicsLayer {
-                            scaleX = 0.82f
-                            scaleY = 0.82f
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary,
-                            uncheckedThumbColor = MaterialTheme.colorScheme.surface,
-                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                        )
-                    )
-                }
-            }
-        }
-    }
-}
-*/
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1152,18 +864,13 @@ private fun buildReminderSections(
             triggerDate == tomorrow -> tomorrowItems += alarm
             triggerDate <= weekEnd -> weekItems += alarm
             triggerDate <= monthEnd -> monthItems += alarm
-            else -> {
-                if (triggerDate <= yearEnd) {
-                    yearItems += alarm
-                } else {
-                    yearItems += alarm
-                }
-            }
+            triggerDate <= yearEnd -> yearItems += alarm
+            else -> yearItems += alarm
         }
     }
 
     return buildList {
-        if (countdowns.isNotEmpty()) add(ReminderSection("countdown", "进行中倒计时", countdowns))
+        if (countdowns.isNotEmpty()) add(ReminderSection("countdown", "进行中的倒计时", countdowns))
         if (todayItems.isNotEmpty()) add(ReminderSection("today", "今天", todayItems))
         if (tomorrowItems.isNotEmpty()) add(ReminderSection("tomorrow", "明天", tomorrowItems))
         if (weekItems.isNotEmpty()) add(ReminderSection("week", "一周内", weekItems))
@@ -1282,16 +989,6 @@ private fun monthDaysTextFixed(bits: Int, intervalMonths: Int): String {
     val prefix = if (intervalMonths > 1) "每 $intervalMonths 个月" else "每月"
     return "$prefix ${days.joinToString(" ")} 日"
 }
-
-/*
-private fun monthDaysText(bits: Int, intervalMonths: Int): String {
-    val days = (1..31).filter { (bits and (1 shl it)) != 0 }
-    if (days.isEmpty()) return ""
-    val prefix = if (intervalMonths > 1) "每 $intervalMonths 月" else "每月"
-    return "$prefix ${days.joinToString(" ")} 日"
-}
-
-*/
 
 private fun formatHm(epoch: Long?): String =
     if (epoch == null) "--:--" else timeFormat.format(Date(epoch))

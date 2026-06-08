@@ -18,8 +18,6 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -33,12 +31,12 @@ import com.smartclock.domain.model.CountdownStatus
 import com.smartclock.domain.model.ScheduleMode
 import com.smartclock.ui.theme.TimeDisplayStyle
 import com.smartclock.util.TimeFormat
-import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AlarmCard(
     alarm: Alarm,
+    now: Long,
     countdownRuntime: CountdownRuntime? = null,
     onToggle: (Boolean) -> Unit,
     onClick: () -> Unit,
@@ -48,22 +46,6 @@ fun AlarmCard(
     onResetCountdown: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val now by produceState(
-        initialValue = System.currentTimeMillis(),
-        countdownRuntime?.alarmId,
-        countdownRuntime?.status,
-        countdownRuntime?.endAt,
-        countdownRuntime?.remainingSec
-    ) {
-        value = System.currentTimeMillis()
-        if (countdownRuntime?.status == CountdownStatus.RUNNING) {
-            while (true) {
-                delay(1000)
-                value = System.currentTimeMillis()
-            }
-        }
-    }
-
     Card(
         modifier = modifier
             .fillMaxWidth()
