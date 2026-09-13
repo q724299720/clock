@@ -69,6 +69,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartclock.domain.model.AlarmLog
 import com.smartclock.domain.model.AlarmLogAction
+import com.smartclock.data.sync.SyncState
 import com.smartclock.ui.component.BrandAction
 import com.smartclock.ui.component.PageHero
 import com.smartclock.ui.component.SectionHeading
@@ -207,9 +208,12 @@ fun SettingsPanel(
             SyncActionCard(
                 loggedIn = state.loggedIn,
                 syncing = state.syncing,
+                requiresLogin = state.requiresLogin,
+                syncState = state.syncState,
                 syncMessage = state.syncMessage,
                 syncMessageIsError = state.syncMessageIsError,
-                onClick = { vm.syncNow() }
+                onClick = { vm.syncNow() },
+                onLogin = onLogin
             )
         }
 
@@ -251,7 +255,10 @@ fun SettingsPanel(
         }
 
         item {
-            PermissionSummaryCard(allGranted = state.missingChecks.isEmpty())
+            PermissionSummaryCard(
+                allGranted = state.missingChecks.isEmpty(),
+                loading = state.permissionChecksLoading
+            )
         }
 
         if (isHuawei) {
@@ -398,9 +405,12 @@ private fun ActionRowCard(
 private fun SyncActionCard(
     loggedIn: Boolean,
     syncing: Boolean,
+    requiresLogin: Boolean,
+    syncState: SyncState,
     syncMessage: String?,
     syncMessageIsError: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLogin: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -421,20 +431,51 @@ private fun SyncActionCard(
                         .weight(1f)
                 ) {
                     Text(text = "云端同步", style = MaterialTheme.typography.titleLarge)
-                    if (!syncMessage.isNullOrBlank()) {
-                        Text(
-                            text = syncMessage,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (syncMessageIsError) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(top = 6.dp)
-                        )
-                    }
+                    Text(
+                        text = if (loggedIn) "登录后会自动同步并在后台重试" else "登录后开启云端同步",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                 }
-                Button(onClick = onClick, enabled = loggedIn && !syncing) {
+            }
+            if (loggedIn) {
+                Text(
+                    text = "待同步：提醒 ${syncState.pendingAlarmCount} · 删除 ${syncState.pendingDeleteCount} · 日志 ${syncState.pendingLogCount}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 14.dp)
+                )
+            }
+            if (!syncMessage.isNullOrBlank()) {
+                Text(
+                    text = syncMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (syncMessageIsError) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+            }
+            if (requiresLogin) {
+                Button(
+                    onClick = onLogin,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 14.dp)
+                ) {
+                    Text("重新登录")
+                }
+            }
+            Button(
+                onClick = if (loggedIn) onClick else onLogin,
+                enabled = !syncing && !requiresLogin,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+            ) {
                     if (syncing) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
@@ -450,9 +491,8 @@ private fun SyncActionCard(
                             modifier = Modifier.size(18.dp)
                         )
                         androidx.compose.foundation.layout.Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (loggedIn) "立即同步" else "请先登录")
+                        Text(if (loggedIn) "立即同步" else "登录并开启同步")
                     }
-                }
             }
         }
     }
@@ -501,7 +541,7 @@ private fun PermissionItemCard(
 }
 
 @Composable
-private fun PermissionSummaryCard(allGranted: Boolean) {
+private fun PermissionSummaryCard(allGranted: Boolean, loading: Boolean) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -517,14 +557,18 @@ private fun PermissionSummaryCard(allGranted: Boolean) {
             RoundIcon(icon = Icons.Default.VerifiedUser, tint = MaterialTheme.colorScheme.primary, large = true)
             Column(modifier = Modifier.padding(start = 18.dp)) {
                 Text(
-                    text = if (allGranted) "关键权限已就绪" else "仍有权限未完成",
+                    text = when {
+                        loading -> "正在检查权限"
+                        allGranted -> "关键权限已就绪"
+                        else -> "仍有权限未完成"
+                    },
                     style = MaterialTheme.typography.headlineLarge
                 )
                 Text(
-                    text = if (allGranted) {
-                        "精准闹钟、通知、悬浮窗和电池优化相关权限已配置完成。"
-                    } else {
-                        "建议先把关键权限补齐，再做真实到点提醒测试。"
+                    text = when {
+                        loading -> "正在读取系统权限状态，请稍候。"
+                        allGranted -> "精准闹钟、通知、悬浮窗和电池优化相关权限已配置完成。"
+                        else -> "建议先把关键权限补齐，再做真实到点提醒测试。"
                     },
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

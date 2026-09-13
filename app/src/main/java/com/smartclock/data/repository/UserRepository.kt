@@ -6,6 +6,7 @@ import com.smartclock.data.remote.UserRemoteDataSource.AuthResult
 import com.smartclock.data.repository.AlarmLogRepository
 import com.smartclock.data.sync.SyncCoordinator
 import com.smartclock.data.sync.SyncScheduler
+import com.smartclock.data.sync.SyncStateStore
 import com.smartclock.data.sync.SyncTriggerSource
 import com.smartclock.service.ActiveAlarmCoordinator
 import javax.inject.Inject
@@ -21,6 +22,7 @@ class UserRepository @Inject constructor(
     private val alarmLogRepository: AlarmLogRepository,
     private val syncCoordinator: SyncCoordinator,
     private val syncScheduler: SyncScheduler,
+    private val syncStateStore: SyncStateStore,
     private val activeAlarmCoordinator: ActiveAlarmCoordinator
 ) {
     val currentUserId: Flow<Long> = session.userIdFlow
@@ -38,10 +40,12 @@ class UserRepository @Inject constructor(
                 accessTokenExpiresAt = result.accessTokenExpiresAt,
                 refreshTokenExpiresAt = result.refreshTokenExpiresAt
             )
+            syncStateStore.markAuthenticationRecovered()
             alarmRepository.claimLocalAlarms(result.user.id)
             alarmLogRepository.claimLocalLogs(result.user.id)
+            syncScheduler.ensurePeriodicSync()
             val synced = runCatching { syncCoordinator.syncNow(SyncTriggerSource.REGISTER) }.getOrNull() != null
-            activeAlarmCoordinator.restoreForUser(result.user.id)
+            activeAlarmCoordinator.restoreAllForUser(result.user.id)
             if (!synced) syncScheduler.scheduleImmediateSync(SyncTriggerSource.REGISTER)
         }
         return result
@@ -60,10 +64,12 @@ class UserRepository @Inject constructor(
                 accessTokenExpiresAt = result.accessTokenExpiresAt,
                 refreshTokenExpiresAt = result.refreshTokenExpiresAt
             )
+            syncStateStore.markAuthenticationRecovered()
             alarmRepository.claimLocalAlarms(result.user.id)
             alarmLogRepository.claimLocalLogs(result.user.id)
+            syncScheduler.ensurePeriodicSync()
             val synced = runCatching { syncCoordinator.syncNow(SyncTriggerSource.LOGIN) }.getOrNull() != null
-            activeAlarmCoordinator.restoreForUser(result.user.id)
+            activeAlarmCoordinator.restoreAllForUser(result.user.id)
             if (!synced) syncScheduler.scheduleImmediateSync(SyncTriggerSource.LOGIN)
         }
         return result
@@ -71,6 +77,7 @@ class UserRepository @Inject constructor(
 
     suspend fun logout() {
         remote.logoutBestEffort()
+        syncScheduler.cancelAllSync()
         session.clear()
     }
 }

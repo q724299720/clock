@@ -10,9 +10,12 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.smartclock.data.local.SessionStore
+import com.smartclock.data.remote.api.AuthenticationRequiredException
 import com.smartclock.data.repository.AlarmLogRepository
 import com.smartclock.data.repository.UserRepository
 import com.smartclock.data.sync.SyncCoordinator
+import com.smartclock.data.sync.SyncExecutionResult
+import com.smartclock.data.sync.SyncResultStatus
 import com.smartclock.data.sync.SyncState
 import com.smartclock.data.sync.SyncStateStore
 import com.smartclock.data.sync.SyncTriggerSource
@@ -24,6 +27,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,9 +44,11 @@ data class PermissionCheck(
 data class SettingsUiState(
     val loggedIn: Boolean = false,
     val syncing: Boolean = false,
+    val requiresLogin: Boolean = false,
     val syncMessage: String? = null,
     val syncMessageIsError: Boolean = false,
     val syncState: SyncState = SyncState(),
+    val permissionChecksLoading: Boolean = true,
     val exactAlarm: PermissionCheck = PermissionCheck("精准闹钟权限", true),
     val fullScreenIntent: PermissionCheck = PermissionCheck("全屏提醒权限", true),
     val notifications: PermissionCheck = PermissionCheck("通知权限", true),
@@ -83,20 +89,29 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun refreshPermissionChecks() {
-        _uiState.update {
-            it.copy(
-                exactAlarm = PermissionCheck("精准闹钟权限", canScheduleExactAlarms()),
-                fullScreenIntent = PermissionCheck("全屏提醒权限", canUseFullScreenIntent()),
-                notifications = PermissionCheck(
-                    "通知权限",
-                    NotificationManagerCompat.from(context).areNotificationsEnabled()
-                ),
-                overlay = PermissionCheck("悬浮窗权限", Settings.canDrawOverlays(context)),
-                batteryOptimization = PermissionCheck(
-                    "电池优化白名单",
-                    isIgnoringBatteryOptimizations()
-                )
+        _uiState.update { it.copy(permissionChecksLoading = true) }
+        viewModelScope.launch(Dispatchers.Default) {
+            val exactAlarm = PermissionCheck("精准闹钟权限", canScheduleExactAlarms())
+            val fullScreenIntent = PermissionCheck("全屏提醒权限", canUseFullScreenIntent())
+            val notifications = PermissionCheck(
+                "通知权限",
+                NotificationManagerCompat.from(context).areNotificationsEnabled()
             )
+            val overlay = PermissionCheck("悬浮窗权限", Settings.canDrawOverlays(context))
+            val batteryOptimization = PermissionCheck(
+                "电池优化白名单",
+                isIgnoringBatteryOptimizations()
+            )
+            _uiState.update {
+                it.copy(
+                    permissionChecksLoading = false,
+                    exactAlarm = exactAlarm,
+                    fullScreenIntent = fullScreenIntent,
+                    notifications = notifications,
+                    overlay = overlay,
+                    batteryOptimization = batteryOptimization
+                )
+            }
         }
     }
 
@@ -112,19 +127,28 @@ class SettingsViewModel @Inject constructor(
             val userId = sessionStore.userIdFlow.first()
             activeAlarmCoordinator.clearForUser(userId)
             userRepo.logout()
-            activeAlarmCoordinator.restoreForUser(0L)
+            activeAlarmCoordinator.restoreAllForUser(0L)
+            WidgetUpdater.updateAll(context, force = true)
             onDone()
         }
     }
 
     fun syncNow() {
         if (_uiState.value.syncing) return
+        _uiState.update {
+            it.copy(
+                syncing = true,
+                syncMessage = null,
+                syncMessageIsError = false
+            )
+        }
         viewModelScope.launch {
             val currentUserId = sessionStore.userIdFlow.first()
             if (currentUserId <= 0L) {
                 _uiState.update {
                     it.copy(
                         syncing = false,
+                        requiresLogin = false,
                         syncMessage = "请先登录后再同步",
                         syncMessageIsError = true
                     )
@@ -132,33 +156,31 @@ class SettingsViewModel @Inject constructor(
                 return@launch
             }
 
-            _uiState.update {
-                it.copy(
-                    syncing = true,
-                    syncMessage = null,
-                    syncMessageIsError = false
-                )
-            }
-
             runCatching {
-                syncCoordinator.syncNow(SyncTriggerSource.MANUAL)?.let { report ->
-                    activeAlarmCoordinator.restoreForUser(report.userId)
-                    WidgetUpdater.updateAll(context)
-                } ?: error("同步失败")
-            }.onSuccess {
+                val outcome = syncCoordinator.syncNow(SyncTriggerSource.MANUAL)
+                    ?: error("同步失败")
+                applySyncOutcome(outcome)
+                outcome
+            }.onSuccess { outcome ->
                 _uiState.update {
                     it.copy(
                         syncing = false,
-                        syncMessage = "已同步云端数据",
-                        syncMessageIsError = false
+                        syncMessage = syncMessageFor(outcome),
+                        syncMessageIsError = outcome.report.resultStatus != SyncResultStatus.SUCCESS,
+                        requiresLogin = outcome.report.authenticationRequired
                     )
                 }
             }.onFailure { error ->
                 _uiState.update {
                     it.copy(
                         syncing = false,
-                        syncMessage = LegacyTextSanitizer.sanitize(error.message) ?: "同步失败",
-                        syncMessageIsError = true
+                        syncMessage = if (error is AuthenticationRequiredException) {
+                            authenticationRequiredMessage()
+                        } else {
+                            LegacyTextSanitizer.sanitize(error.message) ?: "同步失败"
+                        },
+                        syncMessageIsError = true,
+                        requiresLogin = error is AuthenticationRequiredException
                     )
                 }
             }
@@ -172,8 +194,13 @@ class SettingsViewModel @Inject constructor(
                     it.copy(
                         loggedIn = userId > 0,
                         syncing = false,
-                        syncMessage = null,
-                        syncMessageIsError = false
+                        requiresLogin = userId > 0 && it.syncState.authenticationRequired,
+                        syncMessage = if (userId > 0 && it.syncState.authenticationRequired) {
+                            authenticationRequiredMessage()
+                        } else {
+                            null
+                        },
+                        syncMessageIsError = userId > 0 && it.syncState.authenticationRequired
                     )
                 }
             }
@@ -193,10 +220,53 @@ class SettingsViewModel @Inject constructor(
     private fun observeSyncState() {
         viewModelScope.launch {
             syncStateStore.stateFlow.collect { syncState ->
-                _uiState.update { it.copy(syncState = syncState) }
+                _uiState.update {
+                    val authenticationRequired = syncState.authenticationRequired && it.loggedIn
+                    val message = when {
+                        authenticationRequired -> authenticationRequiredMessage()
+                        syncState.lastResultStatus == SyncResultStatus.SUCCESS -> null
+                        else -> syncState.lastErrorMessage
+                    }
+                    it.copy(
+                        syncState = syncState,
+                        requiresLogin = authenticationRequired,
+                        syncMessage = message,
+                        syncMessageIsError = authenticationRequired ||
+                            (syncState.lastResultStatus != null &&
+                                syncState.lastResultStatus != SyncResultStatus.SUCCESS)
+                    )
+                }
             }
         }
     }
+
+    private suspend fun applySyncOutcome(outcome: SyncExecutionResult) {
+        if (outcome.requiresFullRestore) {
+            activeAlarmCoordinator.restoreAllForUser(outcome.report.userId)
+        } else {
+            activeAlarmCoordinator.restoreAffectedAlarms(
+                userId = outcome.report.userId,
+                alarmIds = outcome.affectedAlarmIds
+            )
+        }
+        if (outcome.requiresWidgetRefresh) {
+            WidgetUpdater.updateAll(context, force = true)
+        }
+    }
+
+    private fun syncMessageFor(outcome: SyncExecutionResult): String =
+        if (outcome.report.authenticationRequired) {
+            authenticationRequiredMessage()
+        } else {
+            when (outcome.report.resultStatus) {
+                SyncResultStatus.SUCCESS -> "已同步云端数据"
+                SyncResultStatus.PARTIAL -> "部分同步完成：${outcome.report.lastErrorMessage ?: "仍有数据等待重试"}"
+                SyncResultStatus.FAILURE -> outcome.report.lastErrorMessage ?: "同步失败，请稍后重试"
+            }
+        }
+
+    private fun authenticationRequiredMessage(): String =
+        "登录已过期，请重新登录；未同步的本地提醒会保留"
 
     private fun canScheduleExactAlarms(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true

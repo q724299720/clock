@@ -23,6 +23,10 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+class AuthenticationRequiredException : IllegalStateException(
+    "登录已过期，请重新登录"
+)
+
 @Singleton
 class ApiClient @Inject constructor(
     private val sessionStore: SessionStore
@@ -131,7 +135,7 @@ class ApiClient @Inject constructor(
         }
 
         val refreshToken = sessionStore.refreshToken()
-            ?: throw IllegalStateException("Missing refresh token")
+            ?: throw AuthenticationRequiredException()
         val request = buildRequest(
             method = "POST",
             path = "/api/v1/auth/refresh",
@@ -145,6 +149,9 @@ class ApiClient @Inject constructor(
                     gson.fromJson(payload, ApiErrorResponse::class.java)
                 }.getOrNull()
                 Log.w("ApiClient", "token refresh failed: HTTP ${response.code}")
+                if (response.code == 401) {
+                    throw AuthenticationRequiredException()
+                }
                 throw IllegalStateException(
                     LegacyTextSanitizer.sanitize(error?.message) ?: "Refresh failed"
                 )

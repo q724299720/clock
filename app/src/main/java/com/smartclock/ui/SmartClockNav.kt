@@ -60,8 +60,14 @@ fun SmartClockNav(
         composable(Routes.AUTH) {
             AuthScreen(
                 onAuthed = {
-                    val next = if (needsPermissionGuide) Routes.GUIDE else Routes.HOME
-                    nav.navigate(next) { popUpTo(Routes.AUTH) { inclusive = true } }
+                    if (needsPermissionGuide) {
+                        nav.navigate(Routes.GUIDE) {
+                            popUpTo(Routes.AUTH) { inclusive = true }
+                            launchSingleTop = true
+                        }
+                    } else {
+                        nav.popBackStack()
+                    }
                 }
             )
         }
@@ -82,7 +88,7 @@ fun SmartClockNav(
                 onEditNextReminder = { id ->
                     nav.navigate(Routes.editExisting(id, AlarmSaveMode.OVERRIDE_NEXT))
                 },
-                onLogin = { nav.navigate(Routes.AUTH) },
+                onLogin = { nav.navigate(Routes.AUTH) { launchSingleTop = true } },
                 onModeChanged = {
                     nav.navigate(Routes.HOME) {
                         popUpTo(Routes.HOME) { inclusive = true }
@@ -127,7 +133,7 @@ fun SmartClockNav(
         composable(Routes.SETTINGS) {
             SettingsScreen(
                 onBack = { nav.popBackStack() },
-                onLogin = { nav.navigate(Routes.AUTH) },
+                onLogin = { nav.navigate(Routes.AUTH) { launchSingleTop = true } },
                 onModeChanged = {
                     nav.navigate(Routes.HOME) {
                         popUpTo(Routes.HOME) { inclusive = true }
@@ -138,7 +144,10 @@ fun SmartClockNav(
         }
 
         composable(Routes.SYNC_CENTER) {
-            SyncStatusCenterScreen(onBack = { nav.popBackStack() })
+            SyncStatusCenterScreen(
+                onBack = { nav.popBackStack() },
+                onLogin = { nav.navigate(Routes.AUTH) { launchSingleTop = true } }
+            )
         }
 
         composable(Routes.DELETED_REMINDERS) {

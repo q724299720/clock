@@ -33,12 +33,14 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartclock.data.sync.SyncTriggerSource
+import com.smartclock.data.sync.SyncResultStatus
 import com.smartclock.util.TimeFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SyncStatusCenterScreen(
     onBack: () -> Unit,
+    onLogin: () -> Unit,
     vm: SettingsViewModel = hiltViewModel()
 ) {
     val state = vm.uiState.collectAsStateWithLifecycle().value
@@ -68,12 +70,22 @@ fun SyncStatusCenterScreen(
             item {
                 SyncCenterCard(
                     icon = Icons.Default.Sync,
-                    title = if (state.loggedIn) "当前为云同步模式" else "当前为本地模式",
+                    title = syncStatusTitle(
+                        state.loggedIn,
+                        syncState.lastResultStatus,
+                        syncState.authenticationRequired
+                    ),
                     lines = listOf(
                         "最近一次同步来源：${syncTriggerSourceLabel(syncState.lastTriggerSource)}",
                         "最后尝试时间：${syncState.lastAttemptAt?.let(TimeFormat::full) ?: "暂无"}",
                         "最后成功时间：${syncState.lastSuccessAt?.let(TimeFormat::full) ?: "暂无"}"
-                    )
+                    ),
+                    emphasis = if (syncState.authenticationRequired && state.loggedIn) {
+                        "登录已过期，请重新登录；未同步的本地提醒会保留"
+                    } else {
+                        null
+                    },
+                    emphasisIsError = syncState.authenticationRequired && state.loggedIn
                 )
             }
 
@@ -100,7 +112,10 @@ fun SyncStatusCenterScreen(
                         "精准闹钟：${if (syncState.exactAlarmDegraded) "已降级，可能不准时" else "可用"}"
                     ),
                     emphasis = if (syncState.exactAlarmDegraded) {
-                        "系统当前只能使用降级调度，提醒时间可能会有偏差。"
+                        listOfNotNull(
+                            "系统当前只能使用降级调度，提醒时间可能会有偏差。",
+                            syncState.lastErrorMessage
+                        ).joinToString("\n")
                     } else {
                         syncState.lastErrorMessage
                     },
@@ -109,9 +124,20 @@ fun SyncStatusCenterScreen(
             }
 
             item {
+                if (state.requiresLogin) {
+                    Button(
+                        onClick = onLogin,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("重新登录")
+                    }
+                }
+            }
+
+            item {
                 Button(
                     onClick = { vm.syncNow() },
-                    enabled = state.loggedIn && !state.syncing,
+                    enabled = state.loggedIn && !state.syncing && !state.requiresLogin,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(if (state.syncing) "同步中..." else "立即同步")
@@ -172,6 +198,7 @@ private fun SyncCenterCard(
 }
 
 private fun syncTriggerSourceLabel(source: SyncTriggerSource?): String = when (source) {
+    SyncTriggerSource.WEAR_BRIDGE -> "手表桥接请求"
     SyncTriggerSource.APP_START -> "应用启动"
     SyncTriggerSource.USER_ACTION -> "用户操作"
     SyncTriggerSource.LOGIN -> "登录"
@@ -180,4 +207,17 @@ private fun syncTriggerSourceLabel(source: SyncTriggerSource?): String = when (s
     SyncTriggerSource.PERIODIC -> "周期同步"
     SyncTriggerSource.WORKER -> "后台任务"
     null -> "暂无"
+}
+
+private fun syncStatusTitle(
+    loggedIn: Boolean,
+    status: SyncResultStatus?,
+    authenticationRequired: Boolean
+): String = when {
+    !loggedIn -> "当前为本地模式"
+    authenticationRequired -> "登录已过期"
+    status == SyncResultStatus.SUCCESS -> "云端同步正常"
+    status == SyncResultStatus.PARTIAL -> "上次同步未完成"
+    status == SyncResultStatus.FAILURE -> "上次同步失败"
+    else -> "当前为云同步模式"
 }

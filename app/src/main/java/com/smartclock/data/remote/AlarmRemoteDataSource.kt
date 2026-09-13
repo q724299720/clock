@@ -2,6 +2,7 @@ package com.smartclock.data.remote
 
 import android.util.Log
 import com.smartclock.data.remote.api.ApiClient
+import com.smartclock.data.remote.api.AuthenticationRequiredException
 import com.smartclock.data.remote.dto.ApiAlarmPullResponse
 import com.smartclock.data.remote.dto.ApiAlarmPushRequest
 import com.smartclock.data.remote.dto.ApiAlarmPushResponse
@@ -38,6 +39,9 @@ class AlarmRemoteDataSource @Inject constructor(
         if (alarms.isEmpty()) return@withContext emptyList()
         val userId = alarms.first().userId
         runCatching { pushBatch(alarms, userId) }.getOrElse { batchError ->
+            if (batchError.isAuthenticationRequired()) {
+                throw batchError
+            }
             Log.w(TAG, "batch push failed, fallback to single alarm sync", batchError)
             val synced = mutableListOf<Alarm>()
             alarms.forEach { alarm ->
@@ -60,4 +64,7 @@ class AlarmRemoteDataSource @Inject constructor(
         )
         return response.alarms.map { it.toDomain(userId) }
     }
+
+    private fun Throwable.isAuthenticationRequired(): Boolean =
+        generateSequence(this) { it.cause }.any { it is AuthenticationRequiredException }
 }
