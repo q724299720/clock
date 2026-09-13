@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref } from "vue";
 import { ElMessage } from "element-plus";
 import {
   clearSession,
@@ -17,6 +17,16 @@ import {
 
 type TabKey = "users" | "alarms" | "logs" | "audits";
 
+const tabKeys: TabKey[] = ["users", "alarms", "logs", "audits"];
+
+type TabLoadState = {
+  loaded: boolean;
+  loading: boolean;
+  error: string | null;
+  requestId: number;
+  controller: AbortController | null;
+};
+
 const pageSizeOptions = [10, 20, 50, 100];
 
 const loginForm = reactive({
@@ -25,7 +35,7 @@ const loginForm = reactive({
   password: ""
 });
 
-const loading = ref(false);
+const authLoading = ref(false);
 const activeTab = ref<TabKey>("users");
 const search = ref("");
 const loggedIn = ref(hasStoredSession());
@@ -49,19 +59,29 @@ const paging = reactive<Record<TabKey, PageParams>>({
   audits: { page: 1, pageSize: 20 }
 });
 
+const tabState = reactive<Record<TabKey, TabLoadState>>({
+  users: { loaded: false, loading: false, error: null, requestId: 0, controller: null },
+  alarms: { loaded: false, loading: false, error: null, requestId: 0, controller: null },
+  logs: { loaded: false, loading: false, error: null, requestId: 0, controller: null },
+  audits: { loaded: false, loading: false, error: null, requestId: 0, controller: null }
+});
+
+const activeTabLoading = computed(() => tabState[activeTab.value].loading);
+
 async function handleLogin() {
-  loading.value = true;
+  authLoading.value = true;
   try {
     const response = await login(loginForm);
     setSessionTokens(response.accessToken, response.refreshToken);
     loggedIn.value = true;
     ElMessage.success(`已登录：${response.user.nickname || response.user.role}`);
     resetAllPages();
-    await loadAll();
+    resetTabState();
+    await loadTab(activeTab.value);
   } catch (error) {
     handleApiError(error);
   } finally {
-    loading.value = false;
+    authLoading.value = false;
   }
 }
 
@@ -73,6 +93,7 @@ function handleLogout() {
   logs.value = [];
   audits.value = [];
   resetAllPages();
+  resetTabState();
 }
 
 function resetAllPages() {
@@ -88,70 +109,98 @@ function clearData() {
   audits.value = [];
 }
 
-function handleApiError(error: unknown) {
-  ElMessage.error((error as Error).message);
+function resetTabState() {
+  tabKeys.forEach((tab) => {
+    const state = tabState[tab];
+    state.controller?.abort();
+    state.loaded = false;
+    state.loading = false;
+    state.error = null;
+    state.requestId += 1;
+    state.controller = null;
+  });
+}
+
+function isAbortError(error: unknown) {
+  return error instanceof DOMException && error.name === "AbortError";
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : "加载失败，请稍后重试";
+}
+
+function handleApiError(error: unknown, tab?: TabKey) {
+  if (isAbortError(error)) return;
+
+  const message = errorMessage(error);
+  if (tab) {
+    tabState[tab].error = message;
+  } else {
+    ElMessage.error(message);
+  }
+
   if (!hasStoredSession()) {
     loggedIn.value = false;
     clearData();
     resetAllPages();
+    resetTabState();
   }
 }
 
-async function loadAll() {
-  loading.value = true;
-  try {
-    const [usersData, alarmsData, logsData, auditsData] = await Promise.all([
-      fetchUsers(search.value.trim(), paging.users),
-      fetchAlarms(search.value.trim(), paging.alarms),
-      fetchAlarmLogs(paging.logs),
-      fetchAuditLogs(paging.audits)
-    ]);
-    users.value = usersData.items;
-    alarms.value = alarmsData.items;
-    logs.value = logsData.items;
-    audits.value = auditsData.items;
-    totals.users = usersData.total;
-    totals.alarms = alarmsData.total;
-    totals.logs = logsData.total;
-    totals.audits = auditsData.total;
-  } catch (error) {
-    handleApiError(error);
-  } finally {
-    loading.value = false;
-  }
-}
+async function loadTab(tab: TabKey, force = false) {
+  const state = tabState[tab];
+  if (state.loaded && !force) return;
 
-async function loadTab(tab: TabKey) {
-  loading.value = true;
+  state.controller?.abort();
+  const controller = new AbortController();
+  const requestId = state.requestId + 1;
+  state.requestId = requestId;
+  state.controller = controller;
+  state.loading = true;
+  state.error = null;
+
   try {
     if (tab === "users") {
-      const data = await fetchUsers(search.value.trim(), paging.users);
+      const data = await fetchUsers(search.value.trim(), paging.users, controller.signal);
+      if (controller.signal.aborted || state.requestId !== requestId) return;
       users.value = data.items;
       totals.users = data.total;
     } else if (tab === "alarms") {
-      const data = await fetchAlarms(search.value.trim(), paging.alarms);
+      const data = await fetchAlarms(search.value.trim(), paging.alarms, undefined, controller.signal);
+      if (controller.signal.aborted || state.requestId !== requestId) return;
       alarms.value = data.items;
       totals.alarms = data.total;
     } else if (tab === "logs") {
-      const data = await fetchAlarmLogs(paging.logs);
+      const data = await fetchAlarmLogs(paging.logs, undefined, controller.signal);
+      if (controller.signal.aborted || state.requestId !== requestId) return;
       logs.value = data.items;
       totals.logs = data.total;
     } else {
-      const data = await fetchAuditLogs(paging.audits);
+      const data = await fetchAuditLogs(paging.audits, controller.signal);
+      if (controller.signal.aborted || state.requestId !== requestId) return;
       audits.value = data.items;
       totals.audits = data.total;
     }
+    state.loaded = true;
   } catch (error) {
-    handleApiError(error);
+    if (controller.signal.aborted || state.requestId !== requestId) return;
+    handleApiError(error, tab);
   } finally {
-    loading.value = false;
+    if (state.requestId === requestId) {
+      state.loading = false;
+      state.controller = null;
+    }
   }
+}
+
+async function retryTab(tab: TabKey) {
+  await loadTab(tab, true);
 }
 
 async function handleUserToggle(user: any) {
   try {
     await updateUserStatus(user.id, user.status === 0 ? 1 : 0);
-    await loadTab("users");
+    await loadTab("users", true);
   } catch (error) {
     handleApiError(error);
   }
@@ -161,26 +210,33 @@ async function handleDeleteAlarm(row: any) {
   try {
     await deleteAlarm(row.id);
     ElMessage.success("闹钟已软删除");
-    await loadTab("alarms");
+    await loadTab("alarms", true);
   } catch (error) {
     handleApiError(error);
   }
 }
 
 async function handleSearch() {
-  resetAllPages();
-  await loadAll();
+  paging[activeTab.value].page = 1;
+  await loadTab(activeTab.value, true);
 }
 
 async function handleTabPageChange(tab: TabKey, page: number) {
   paging[tab].page = page;
-  await loadTab(tab);
+  await loadTab(tab, true);
 }
 
 async function handleTabSizeChange(tab: TabKey, pageSize: number) {
   paging[tab].pageSize = pageSize;
   paging[tab].page = 1;
-  await loadTab(tab);
+  await loadTab(tab, true);
+}
+
+async function handleTabChange(tabName: string | number) {
+  const tab = String(tabName) as TabKey;
+  if (tabKeys.includes(tab)) {
+    await loadTab(tab);
+  }
 }
 
 function formatDateTime(value?: string | null) {
@@ -264,7 +320,7 @@ function formatAlarmCycle(row: any) {
 
 onMounted(async () => {
   if (loggedIn.value) {
-    await loadAll();
+    await loadTab(activeTab.value);
   }
 });
 </script>
@@ -300,7 +356,7 @@ onMounted(async () => {
             inactive-text="手机"
           />
         </el-form-item>
-        <el-button type="primary" :loading="loading" @click="handleLogin">
+        <el-button type="primary" :loading="authLoading" @click="handleLogin">
           登录后台
         </el-button>
       </el-form>
@@ -314,13 +370,25 @@ onMounted(async () => {
           clearable
           @keyup.enter="handleSearch"
         />
-        <el-button type="primary" :loading="loading" @click="handleSearch">搜索</el-button>
+        <el-button type="primary" :loading="activeTabLoading" @click="handleSearch">搜索</el-button>
       </div>
 
-      <el-tabs v-model="activeTab" class="tabs">
-        <el-tab-pane label="用户" name="users">
+      <el-tabs v-model="activeTab" class="tabs" @tab-change="handleTabChange">
+        <el-tab-pane label="用户" name="users" lazy>
           <div class="table-card">
-            <el-table :data="users" stripe>
+            <el-alert v-if="tabState.users.error" type="error" show-icon :closable="false">
+              <template #default>
+                <div class="state-message">
+                  <span>{{ tabState.users.error }}</span>
+                  <el-button link type="danger" @click="retryTab('users')">重试</el-button>
+                </div>
+              </template>
+            </el-alert>
+            <el-skeleton v-else-if="!tabState.users.loaded || tabState.users.loading" :rows="6" animated />
+            <el-empty v-else-if="users.length === 0" description="暂无用户" />
+            <template v-else>
+              <div class="table-scroll">
+                <el-table :data="users" stripe>
               <el-table-column prop="id" label="ID" width="90" />
               <el-table-column prop="phone" label="手机号" min-width="140" />
               <el-table-column prop="email" label="邮箱" min-width="180" />
@@ -340,25 +408,39 @@ onMounted(async () => {
                   </el-button>
                 </template>
               </el-table-column>
-            </el-table>
-            <div class="pager">
-              <el-pagination
-                background
-                layout="total, sizes, prev, pager, next, jumper"
-                :total="totals.users"
-                :current-page="paging.users.page"
-                :page-size="paging.users.pageSize"
-                :page-sizes="pageSizeOptions"
-                @current-change="(page) => handleTabPageChange('users', page)"
-                @size-change="(size) => handleTabSizeChange('users', size)"
-              />
-            </div>
+                </el-table>
+              </div>
+              <div class="pager">
+                <el-pagination
+                  background
+                  layout="total, sizes, prev, pager, next, jumper"
+                  :total="totals.users"
+                  :current-page="paging.users.page"
+                  :page-size="paging.users.pageSize"
+                  :page-sizes="pageSizeOptions"
+                  @current-change="(page) => handleTabPageChange('users', page)"
+                  @size-change="(size) => handleTabSizeChange('users', size)"
+                />
+              </div>
+            </template>
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="闹钟" name="alarms">
+        <el-tab-pane label="闹钟" name="alarms" lazy>
           <div class="table-card">
-            <el-table :data="alarms" stripe>
+            <el-alert v-if="tabState.alarms.error" type="error" show-icon :closable="false">
+              <template #default>
+                <div class="state-message">
+                  <span>{{ tabState.alarms.error }}</span>
+                  <el-button link type="danger" @click="retryTab('alarms')">重试</el-button>
+                </div>
+              </template>
+            </el-alert>
+            <el-skeleton v-else-if="!tabState.alarms.loaded || tabState.alarms.loading" :rows="6" animated />
+            <el-empty v-else-if="alarms.length === 0" description="暂无闹钟" />
+            <template v-else>
+              <div class="table-scroll">
+                <el-table :data="alarms" stripe>
               <el-table-column prop="id" label="ID" width="90" />
               <el-table-column prop="clientUuid" label="客户端标识" width="280" />
               <el-table-column prop="title" label="名称" min-width="160" />
@@ -405,25 +487,39 @@ onMounted(async () => {
                   </el-popconfirm>
                 </template>
               </el-table-column>
-            </el-table>
-            <div class="pager">
-              <el-pagination
-                background
-                layout="total, sizes, prev, pager, next, jumper"
-                :total="totals.alarms"
-                :current-page="paging.alarms.page"
-                :page-size="paging.alarms.pageSize"
-                :page-sizes="pageSizeOptions"
-                @current-change="(page) => handleTabPageChange('alarms', page)"
-                @size-change="(size) => handleTabSizeChange('alarms', size)"
-              />
-            </div>
+                </el-table>
+              </div>
+              <div class="pager">
+                <el-pagination
+                  background
+                  layout="total, sizes, prev, pager, next, jumper"
+                  :total="totals.alarms"
+                  :current-page="paging.alarms.page"
+                  :page-size="paging.alarms.pageSize"
+                  :page-sizes="pageSizeOptions"
+                  @current-change="(page) => handleTabPageChange('alarms', page)"
+                  @size-change="(size) => handleTabSizeChange('alarms', size)"
+                />
+              </div>
+            </template>
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="提醒日志" name="logs">
+        <el-tab-pane label="提醒日志" name="logs" lazy>
           <div class="table-card">
-            <el-table :data="logs" stripe>
+            <el-alert v-if="tabState.logs.error" type="error" show-icon :closable="false">
+              <template #default>
+                <div class="state-message">
+                  <span>{{ tabState.logs.error }}</span>
+                  <el-button link type="danger" @click="retryTab('logs')">重试</el-button>
+                </div>
+              </template>
+            </el-alert>
+            <el-skeleton v-else-if="!tabState.logs.loaded || tabState.logs.loading" :rows="6" animated />
+            <el-empty v-else-if="logs.length === 0" description="暂无提醒日志" />
+            <template v-else>
+              <div class="table-scroll">
+                <el-table :data="logs" stripe>
               <el-table-column prop="id" label="ID" width="90" />
               <el-table-column prop="alarmId" label="闹钟 ID" width="100" />
               <el-table-column prop="userId" label="用户 ID" width="100" />
@@ -439,25 +535,39 @@ onMounted(async () => {
                   {{ formatDateTime(row.firedAt) }}
                 </template>
               </el-table-column>
-            </el-table>
-            <div class="pager">
-              <el-pagination
-                background
-                layout="total, sizes, prev, pager, next, jumper"
-                :total="totals.logs"
-                :current-page="paging.logs.page"
-                :page-size="paging.logs.pageSize"
-                :page-sizes="pageSizeOptions"
-                @current-change="(page) => handleTabPageChange('logs', page)"
-                @size-change="(size) => handleTabSizeChange('logs', size)"
-              />
-            </div>
+                </el-table>
+              </div>
+              <div class="pager">
+                <el-pagination
+                  background
+                  layout="total, sizes, prev, pager, next, jumper"
+                  :total="totals.logs"
+                  :current-page="paging.logs.page"
+                  :page-size="paging.logs.pageSize"
+                  :page-sizes="pageSizeOptions"
+                  @current-change="(page) => handleTabPageChange('logs', page)"
+                  @size-change="(size) => handleTabSizeChange('logs', size)"
+                />
+              </div>
+            </template>
           </div>
         </el-tab-pane>
 
-        <el-tab-pane label="审计日志" name="audits">
+        <el-tab-pane label="审计日志" name="audits" lazy>
           <div class="table-card">
-            <el-table :data="audits" stripe>
+            <el-alert v-if="tabState.audits.error" type="error" show-icon :closable="false">
+              <template #default>
+                <div class="state-message">
+                  <span>{{ tabState.audits.error }}</span>
+                  <el-button link type="danger" @click="retryTab('audits')">重试</el-button>
+                </div>
+              </template>
+            </el-alert>
+            <el-skeleton v-else-if="!tabState.audits.loaded || tabState.audits.loading" :rows="6" animated />
+            <el-empty v-else-if="audits.length === 0" description="暂无审计日志" />
+            <template v-else>
+              <div class="table-scroll">
+                <el-table :data="audits" stripe>
               <el-table-column prop="id" label="ID" width="90" />
               <el-table-column prop="adminUserId" label="管理员 ID" width="100" />
               <el-table-column prop="action" label="动作" width="180" />
@@ -469,19 +579,21 @@ onMounted(async () => {
                   {{ formatDateTime(row.createdAt) }}
                 </template>
               </el-table-column>
-            </el-table>
-            <div class="pager">
-              <el-pagination
-                background
-                layout="total, sizes, prev, pager, next, jumper"
-                :total="totals.audits"
-                :current-page="paging.audits.page"
-                :page-size="paging.audits.pageSize"
-                :page-sizes="pageSizeOptions"
-                @current-change="(page) => handleTabPageChange('audits', page)"
-                @size-change="(size) => handleTabSizeChange('audits', size)"
-              />
-            </div>
+                </el-table>
+              </div>
+              <div class="pager">
+                <el-pagination
+                  background
+                  layout="total, sizes, prev, pager, next, jumper"
+                  :total="totals.audits"
+                  :current-page="paging.audits.page"
+                  :page-size="paging.audits.pageSize"
+                  :page-sizes="pageSizeOptions"
+                  @current-change="(page) => handleTabPageChange('audits', page)"
+                  @size-change="(size) => handleTabSizeChange('audits', size)"
+                />
+              </div>
+            </template>
           </div>
         </el-tab-pane>
       </el-tabs>
@@ -542,6 +654,25 @@ h1 {
   gap: 16px;
 }
 
+.table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-radius: 16px;
+}
+
+.table-scroll :deep(.el-table) {
+  min-width: 900px;
+}
+
+.state-message {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+}
+
 .pager {
   display: flex;
   justify-content: flex-end;
@@ -568,6 +699,33 @@ h1 {
   .pager {
     justify-content: flex-start;
     overflow-x: auto;
+  }
+}
+
+@media (max-width: 600px) {
+  .page-shell {
+    padding: 12px;
+  }
+
+  h1 {
+    font-size: 24px;
+  }
+
+  .toolbar {
+    gap: 8px;
+  }
+
+  .toolbar .el-input,
+  .toolbar .el-button {
+    width: 100%;
+  }
+
+  .table-card {
+    gap: 12px;
+  }
+
+  .pager :deep(.el-pagination) {
+    min-width: 620px;
   }
 }
 </style>

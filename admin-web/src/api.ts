@@ -74,18 +74,19 @@ async function request<T>(
   path: string,
   init: RequestInit = {},
   authenticated = true,
-  allowRefresh = true
+  allowRefresh = true,
+  signal?: AbortSignal
 ): Promise<T> {
   const token = authenticated ? getAccessToken() : null;
   const headers = new Headers(init.headers);
   headers.set("Content-Type", "application/json");
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  const response = await fetch(path, { ...init, headers });
+  const response = await fetch(path, { ...init, headers, signal });
   if (!response.ok) {
     if (response.status === 401 && authenticated && allowRefresh) {
       await refreshSession();
-      return request<T>(path, init, authenticated, false);
+      return request<T>(path, init, authenticated, false, signal);
     }
 
     const body = await response.json().catch(() => ({ message: response.statusText }));
@@ -194,11 +195,11 @@ export async function login(payload: LoginPayload) {
   );
 }
 
-export async function fetchUsers(q: string, paging: PageParams) {
+export async function fetchUsers(q: string, paging: PageParams, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (q) params.set("q", q);
   withPaging(params, paging);
-  const payload = await request<unknown>(`/api/v1/admin/users?${params.toString()}`);
+  const payload = await request<unknown>(`/api/v1/admin/users?${params.toString()}`, {}, true, true, signal);
   return normalizePageResponse<any>(payload, paging);
 }
 
@@ -209,12 +210,12 @@ export async function updateUserStatus(id: number, status: number) {
   });
 }
 
-export async function fetchAlarms(q: string, paging: PageParams, userId?: number) {
+export async function fetchAlarms(q: string, paging: PageParams, userId?: number, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (userId) params.set("userId", String(userId));
   if (q) params.set("q", q);
   withPaging(params, paging);
-  const payload = await request<unknown>(`/api/v1/admin/alarms?${params.toString()}`);
+  const payload = await request<unknown>(`/api/v1/admin/alarms?${params.toString()}`, {}, true, true, signal);
   return normalizePageResponse<any>(payload, paging);
 }
 
@@ -222,17 +223,17 @@ export async function deleteAlarm(id: number) {
   return request(`/api/v1/admin/alarms/${id}`, { method: "DELETE" });
 }
 
-export async function fetchAlarmLogs(paging: PageParams, userId?: number) {
+export async function fetchAlarmLogs(paging: PageParams, userId?: number, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (userId) params.set("userId", String(userId));
   withPaging(params, paging);
-  const payload = await request<unknown>(`/api/v1/admin/alarm-logs?${params.toString()}`);
+  const payload = await request<unknown>(`/api/v1/admin/alarm-logs?${params.toString()}`, {}, true, true, signal);
   return normalizePageResponse<any>(payload, paging);
 }
 
-export async function fetchAuditLogs(paging: PageParams) {
+export async function fetchAuditLogs(paging: PageParams, signal?: AbortSignal) {
   const params = new URLSearchParams();
   withPaging(params, paging);
-  const payload = await request<unknown>(`/api/v1/admin/audit-logs?${params.toString()}`);
+  const payload = await request<unknown>(`/api/v1/admin/audit-logs?${params.toString()}`, {}, true, true, signal);
   return normalizePageResponse<any>(payload, paging);
 }
