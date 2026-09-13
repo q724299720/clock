@@ -30,7 +30,14 @@ class UserRepository @Inject constructor(
         val result = remote.register(account, isEmail, password, nickname)
         if (result is AuthResult.Success) {
             activeAlarmCoordinator.clearForUser(previousUserId)
-            session.save(result.user.id, result.accessToken, result.refreshToken, result.user.nickname)
+            session.save(
+                userId = result.user.id,
+                accessToken = result.accessToken,
+                refreshToken = result.refreshToken,
+                nickname = result.user.nickname,
+                accessTokenExpiresAt = result.accessTokenExpiresAt,
+                refreshTokenExpiresAt = result.refreshTokenExpiresAt
+            )
             alarmRepository.claimLocalAlarms(result.user.id)
             alarmLogRepository.claimLocalLogs(result.user.id)
             val synced = runCatching { syncCoordinator.syncNow(SyncTriggerSource.REGISTER) }.getOrNull() != null
@@ -45,7 +52,14 @@ class UserRepository @Inject constructor(
         val result = remote.login(account, isEmail, password)
         if (result is AuthResult.Success) {
             activeAlarmCoordinator.clearForUser(previousUserId)
-            session.save(result.user.id, result.accessToken, result.refreshToken, result.user.nickname)
+            session.save(
+                userId = result.user.id,
+                accessToken = result.accessToken,
+                refreshToken = result.refreshToken,
+                nickname = result.user.nickname,
+                accessTokenExpiresAt = result.accessTokenExpiresAt,
+                refreshTokenExpiresAt = result.refreshTokenExpiresAt
+            )
             alarmRepository.claimLocalAlarms(result.user.id)
             alarmLogRepository.claimLocalLogs(result.user.id)
             val synced = runCatching { syncCoordinator.syncNow(SyncTriggerSource.LOGIN) }.getOrNull() != null

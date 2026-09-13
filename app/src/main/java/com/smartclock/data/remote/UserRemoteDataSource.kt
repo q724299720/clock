@@ -8,6 +8,7 @@ import com.smartclock.data.remote.dto.ApiRefreshTokenRequest
 import com.smartclock.data.remote.dto.ApiStatusResponse
 import com.smartclock.data.remote.dto.toDomain
 import com.smartclock.domain.model.User
+import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -24,7 +25,9 @@ class UserRemoteDataSource @Inject constructor(
         data class Success(
             val user: User,
             val accessToken: String,
-            val refreshToken: String
+            val refreshToken: String,
+            val accessTokenExpiresAt: Long?,
+            val refreshTokenExpiresAt: Long?
         ) : AuthResult
 
         data class Failure(val message: String) : AuthResult
@@ -50,7 +53,9 @@ class UserRemoteDataSource @Inject constructor(
         AuthResult.Success(
             user = response.user.toDomain(),
             accessToken = response.accessToken,
-            refreshToken = response.refreshToken
+            refreshToken = response.refreshToken,
+            accessTokenExpiresAt = response.accessTokenExpiresAt.toEpochMillisOrNull(),
+            refreshTokenExpiresAt = response.refreshTokenExpiresAt.toEpochMillisOrNull()
         )
     }.getOrElse {
         AuthResult.Failure(it.message ?: "register failed")
@@ -70,7 +75,9 @@ class UserRemoteDataSource @Inject constructor(
         AuthResult.Success(
             user = response.user.toDomain(),
             accessToken = response.accessToken,
-            refreshToken = response.refreshToken
+            refreshToken = response.refreshToken,
+            accessTokenExpiresAt = response.accessTokenExpiresAt.toEpochMillisOrNull(),
+            refreshTokenExpiresAt = response.refreshTokenExpiresAt.toEpochMillisOrNull()
         )
     }.getOrElse {
         AuthResult.Failure(it.message ?: "login failed")
@@ -86,4 +93,7 @@ class UserRemoteDataSource @Inject constructor(
             )
         }
     }
+
+    private fun String?.toEpochMillisOrNull(): Long? =
+        runCatching { this?.let { Instant.parse(it).toEpochMilli() } }.getOrNull()
 }

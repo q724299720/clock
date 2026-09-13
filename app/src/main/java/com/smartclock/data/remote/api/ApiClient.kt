@@ -10,6 +10,7 @@ import com.smartclock.data.remote.dto.ApiErrorResponse
 import com.smartclock.data.remote.dto.ApiRefreshTokenRequest
 import com.smartclock.util.LegacyTextSanitizer
 import java.lang.reflect.Type
+import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -53,8 +54,18 @@ class ApiClient @Inject constructor(
         authenticated: Boolean,
         type: Type
     ): T = withContext(Dispatchers.IO) {
-        val accessToken = if (authenticated) sessionStore.accessToken() else null
+        val accessToken = if (authenticated) accessTokenForRequest() else null
         execute(method, path, body, accessToken, type, allowRefresh = authenticated)
+    }
+
+    private suspend fun accessTokenForRequest(): String? {
+        val accessToken = sessionStore.accessToken() ?: return null
+        val expiresAt = sessionStore.accessTokenExpiresAt()
+        return if (TokenRefreshPolicy.shouldRefresh(expiresAt, System.currentTimeMillis())) {
+            refreshTokens(accessToken)
+        } else {
+            accessToken
+        }
     }
 
     private suspend fun <T> execute(
@@ -109,6 +120,15 @@ class ApiClient @Inject constructor(
         ) {
             return latestAccessToken
         }
+        if (
+            !failedAccessToken.isNullOrBlank() &&
+            !latestAccessToken.isNullOrBlank() &&
+            sessionStore.accessTokenExpiresAt()?.let {
+                !TokenRefreshPolicy.shouldRefresh(it, System.currentTimeMillis())
+            } == true
+        ) {
+            return latestAccessToken
+        }
 
         val refreshToken = sessionStore.refreshToken()
             ?: throw IllegalStateException("Missing refresh token")
@@ -130,8 +150,19 @@ class ApiClient @Inject constructor(
                 )
             }
             val authResponse = gson.fromJson(payload, ApiAuthResponse::class.java)
-            sessionStore.updateTokens(authResponse.accessToken, authResponse.refreshToken)
+            if (sessionStore.refreshToken() != refreshToken) {
+                throw IllegalStateException("Session changed during token refresh")
+            }
+            sessionStore.updateTokens(
+                accessToken = authResponse.accessToken,
+                refreshToken = authResponse.refreshToken,
+                accessTokenExpiresAt = authResponse.accessTokenExpiresAt.toEpochMillisOrNull(),
+                refreshTokenExpiresAt = authResponse.refreshTokenExpiresAt.toEpochMillisOrNull()
+            )
             authResponse.accessToken
         }
     }
+
+    private fun String?.toEpochMillisOrNull(): Long? =
+        runCatching { this?.let { Instant.parse(it).toEpochMilli() } }.getOrNull()
 }

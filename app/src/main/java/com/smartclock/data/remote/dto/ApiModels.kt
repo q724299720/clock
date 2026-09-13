@@ -38,8 +38,8 @@ data class ApiAuthResponse(
     val user: ApiUserDto,
     val accessToken: String,
     val refreshToken: String,
-    val accessTokenExpiresAt: String,
-    val refreshTokenExpiresAt: String
+    val accessTokenExpiresAt: String?,
+    val refreshTokenExpiresAt: String?
 )
 
 data class ApiStatusResponse(
