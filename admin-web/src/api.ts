@@ -195,6 +195,24 @@ export async function login(payload: LoginPayload) {
   );
 }
 
+export async function logoutBestEffort(): Promise<void> {
+  const refreshToken = getRefreshToken();
+  if (!refreshToken) return;
+  try {
+    await request(
+      "/api/v1/auth/logout",
+      {
+        method: "POST",
+        body: JSON.stringify({ refreshToken })
+      },
+      true,
+      false
+    );
+  } catch {
+    // Best-effort revocation; local session is cleared regardless.
+  }
+}
+
 export async function fetchUsers(q: string, paging: PageParams, signal?: AbortSignal) {
   const params = new URLSearchParams();
   if (q) params.set("q", q);

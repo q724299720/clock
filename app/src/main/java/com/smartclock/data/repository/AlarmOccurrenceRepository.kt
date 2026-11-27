@@ -135,6 +135,14 @@ class AlarmOccurrenceRepository @Inject constructor(
         return stale
     }
 
+    suspend fun cleanupHistorical(
+        now: Long = System.currentTimeMillis(),
+        retentionMillis: Long = HISTORICAL_RETENTION_MILLIS
+    ): Int = dao.deleteTerminalBefore(
+        cutoff = (now - retentionMillis).coerceAtLeast(0L),
+        pendingStatus = OccurrenceStatus.PENDING.code
+    )
+
     private suspend fun markStatus(id: Long, status: OccurrenceStatus) {
         dao.updateStatus(id, status.code, System.currentTimeMillis())
     }
@@ -143,5 +151,6 @@ class AlarmOccurrenceRepository @Inject constructor(
         const val MAX_SNOOZE_COUNT = 5
         const val MAX_TOTAL_SNOOZE_MINUTES = 60
         const val SNOOZE_STALE_WINDOW_MILLIS = 2 * 60 * 60 * 1000L
+        const val HISTORICAL_RETENTION_MILLIS = 14L * 24L * 60L * 60L * 1000L
     }
 }

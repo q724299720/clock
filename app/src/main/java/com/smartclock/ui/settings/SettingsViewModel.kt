@@ -32,6 +32,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
@@ -56,7 +57,8 @@ data class SettingsUiState(
     val notifications: PermissionCheck = PermissionCheck("通知权限", true),
     val overlay: PermissionCheck = PermissionCheck("悬浮窗权限", true),
     val batteryOptimization: PermissionCheck = PermissionCheck("电池优化白名单", true),
-    val recentLogs: List<AlarmLog> = emptyList()
+    val recentLogs: List<AlarmLog> = emptyList(),
+    val alarmTitlesById: Map<Long, String> = emptyMap()
 ) {
     val missingChecks: List<PermissionCheck>
         get() = listOf(
@@ -221,9 +223,17 @@ class SettingsViewModel @Inject constructor(
     private fun observeRecentLogs() {
         viewModelScope.launch {
             sessionStore.userIdFlow
-                .flatMapLatest { userId -> alarmLogRepository.observeRecentLogs(userId) }
-                .collect { logs ->
-                    _uiState.update { it.copy(recentLogs = logs) }
+                .flatMapLatest { userId ->
+                    combine(
+                        alarmLogRepository.observeRecentLogs(userId),
+                        alarmRepository.observeAlarms(userId)
+                    ) { logs, alarms ->
+                        val titles = alarms.associate { it.id to it.title }
+                        logs to titles
+                    }
+                }
+                .collect { (logs, titles) ->
+                    _uiState.update { it.copy(recentLogs = logs, alarmTitlesById = titles) }
                 }
         }
     }

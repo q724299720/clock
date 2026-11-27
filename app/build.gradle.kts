@@ -118,7 +118,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.11.0")
 
-    implementation("org.mindrot:jbcrypt:0.4")
     implementation("cn.6tail:lunar:1.7.3")
 
     testImplementation("junit:junit:4.13.2")

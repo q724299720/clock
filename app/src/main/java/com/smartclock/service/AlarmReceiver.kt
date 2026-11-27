@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.smartclock.MainActivity
@@ -167,13 +168,14 @@ class AlarmReceiver : BroadcastReceiver() {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
+            data = Uri.parse("smartclock://wake-screen/$alarmId")
             putExtra(AlarmAlertService.EXTRA_ALARM_ID, alarmId)
             putExtra(AlarmAlertService.EXTRA_TITLE, title)
             putExtra(AlarmAlertService.EXTRA_SNOOZE_MINUTES, snoozeMinutes)
         }
         val screenPendingIntent = PendingIntent.getActivity(
             context,
-            alarmId.toInt(),
+            (alarmId.hashCode() and 0x0FFFFFFF) xor 0x10000000,
             screenIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -210,7 +212,7 @@ class AlarmReceiver : BroadcastReceiver() {
         val dismissIntent = buildActionPendingIntent(
             context = context,
             action = ACTION_DISMISS_NOTIFICATION,
-            requestCode = alarmId.toInt() + 10,
+            requestCode = (alarmId.hashCode() and 0x0FFFFFFF) xor 0x20000000,
             alarmId = alarmId,
             originTriggerAt = originTriggerAt
         )
@@ -228,7 +230,7 @@ class AlarmReceiver : BroadcastReceiver() {
             val snoozeIntent = buildActionPendingIntent(
                 context = context,
                 action = ACTION_SNOOZE_NOTIFICATION,
-                requestCode = alarmId.toInt() + 20,
+                requestCode = (alarmId.hashCode() and 0x0FFFFFFF) xor 0x30000000,
                 alarmId = alarmId,
                 originTriggerAt = originTriggerAt,
                 minutes = snoozeMinutes
@@ -253,6 +255,7 @@ class AlarmReceiver : BroadcastReceiver() {
     ): PendingIntent {
         val intent = Intent(context, AlarmReceiver::class.java).apply {
             this.action = action
+            data = Uri.parse("smartclock://reminder-action/$alarmId/$action")
             putExtra(EXTRA_ALARM_ID, alarmId)
             putExtra(EXTRA_ORIGIN_TRIGGER_AT, originTriggerAt)
             minutes?.let { putExtra(EXTRA_SNOOZE_MINUTES, it) }

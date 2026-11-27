@@ -100,7 +100,5 @@ class SessionStore @Inject constructor(
         }
     }
 
-    private fun safeDecrypt(value: String): String? = runCatching {
-        CryptoUtil.decrypt(value)
-    }.getOrNull()
+    private fun safeDecrypt(value: String): String? = CryptoUtil.decryptStrict(value)
 }

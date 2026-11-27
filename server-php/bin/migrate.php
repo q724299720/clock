@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use SmartClock\Server\Service\AuthService;
 use SmartClock\Server\Support\Config;
 use SmartClock\Server\Support\Database;
+use SmartClock\Server\Support\JwtService;
 
 require dirname(__DIR__) . '/bootstrap.php';
 
@@ -19,4 +21,6 @@ if ($schema === false) {
 }
 
 $pdo->exec($schema);
-fwrite(STDOUT, "Schema migrated successfully.\n");
+$authService = new AuthService($pdo, $config, new JwtService($config));
+$authService->ensureAdminBootstrap();
+fwrite(STDOUT, "Schema migrated and admin bootstrap checked successfully.\n");

@@ -130,8 +130,8 @@ fun SettingsPanel(
     val permissionRows = remember(state, searchQuery) {
         permissionItems(state).filter { it.matchesSearch(searchQuery) }
     }
-    val filteredLogs = remember(state.recentLogs, searchQuery) {
-        state.recentLogs.filter { it.matchesSearch(searchQuery) }
+    val filteredLogs = remember(state.recentLogs, state.alarmTitlesById, searchQuery) {
+        state.recentLogs.filter { it.matchesSearch(searchQuery, state.alarmTitlesById[it.alarmId]) }
     }
     val showSearchField = searchVisible || searchQuery.isNotBlank()
 
@@ -209,6 +209,7 @@ fun SettingsPanel(
                 loggedIn = state.loggedIn,
                 syncing = state.syncing,
                 requiresLogin = state.requiresLogin,
+                pendingChangeCount = state.pendingChangeCount,
                 syncState = state.syncState,
                 syncMessage = state.syncMessage,
                 syncMessageIsError = state.syncMessageIsError,
@@ -287,7 +288,10 @@ fun SettingsPanel(
             }
         } else {
             items(filteredLogs, key = { "${it.id}_${it.firedAt}" }) { log ->
-                RecentLogCard(log)
+                RecentLogCard(
+                    log = log,
+                    alarmTitle = state.alarmTitlesById[log.alarmId]
+                )
             }
         }
     }
@@ -313,10 +317,11 @@ private fun PermissionRowUi.matchesSearch(query: String): Boolean {
     return title.contains(needle, ignoreCase = true)
 }
 
-private fun AlarmLog.matchesSearch(query: String): Boolean {
+private fun AlarmLog.matchesSearch(query: String, alarmTitle: String?): Boolean {
     val needle = query.trim()
     if (needle.isBlank()) return true
-    return listOf(
+    return listOfNotNull(
+        alarmTitle,
         logActionLabel(action),
         TimeFormat.full(firedAt),
         TimeFormat.hhmm(firedAt),
@@ -406,6 +411,7 @@ private fun SyncActionCard(
     loggedIn: Boolean,
     syncing: Boolean,
     requiresLogin: Boolean,
+    pendingChangeCount: Int?,
     syncState: SyncState,
     syncMessage: String?,
     syncMessageIsError: Boolean,
@@ -440,8 +446,13 @@ private fun SyncActionCard(
                 }
             }
             if (loggedIn) {
+                val pendingText = when (pendingChangeCount) {
+                    null -> "待同步更改检查中…"
+                    0 -> "当前无待同步提醒更改 · 日志 ${syncState.pendingLogCount}"
+                    else -> "当前待同步提醒更改 $pendingChangeCount 项 · 日志 ${syncState.pendingLogCount}"
+                }
                 Text(
-                    text = "待同步：提醒 ${syncState.pendingAlarmCount} · 删除 ${syncState.pendingDeleteCount} · 日志 ${syncState.pendingLogCount}",
+                    text = pendingText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 14.dp)
@@ -661,7 +672,12 @@ private fun EmptyLogsCard(text: String = "最近还没有提醒日志。") {
 }
 
 @Composable
-private fun RecentLogCard(log: AlarmLog) {
+private fun RecentLogCard(log: AlarmLog, alarmTitle: String?) {
+    val heading = if (!alarmTitle.isNullOrBlank()) {
+        "$alarmTitle · ${logActionLabel(log.action)}"
+    } else {
+        "${logActionLabel(log.action)} · 提醒 #${log.alarmId}"
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -669,7 +685,7 @@ private fun RecentLogCard(log: AlarmLog) {
         shape = MaterialTheme.shapes.large
     ) {
         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
-            Text(logActionLabel(log.action), style = MaterialTheme.typography.titleLarge)
+            Text(heading, style = MaterialTheme.typography.titleLarge)
             Text(
                 text = TimeFormat.full(log.firedAt),
                 style = MaterialTheme.typography.bodyLarge,

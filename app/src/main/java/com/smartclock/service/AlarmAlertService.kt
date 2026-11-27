@@ -7,11 +7,17 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.Ringtone
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -43,19 +49,23 @@ class AlarmAlertService : Service() {
 
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
     private var currentAlarmId: Long = 0L
+    private var currentTitle: String = DEFAULT_TITLE
     private var currentOriginTriggerAt: Long = 0L
     private var currentVibrate: Boolean = true
     private var currentSnoozeMinutes: Int = DEFAULT_SNOOZE_MINUTES
     private var alertActionInFlight: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var timeoutRunnable: Runnable? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(BOOTSTRAP_NOTIFICATION_ID, buildBootstrapNotification())
+        startForegroundCompat(BOOTSTRAP_NOTIFICATION_ID, buildBootstrapNotification())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -76,6 +86,7 @@ class AlarmAlertService : Service() {
     }
 
     override fun onDestroy() {
+        cancelAutoTimeout()
         activeAlarmId.compareAndSet(currentAlarmId, 0L)
         serviceScope.cancel()
         overlay.hide()
@@ -101,6 +112,7 @@ class AlarmAlertService : Service() {
         }
 
         currentAlarmId = alarmId
+        currentTitle = title
         activeAlarmId.set(alarmId)
         currentOriginTriggerAt = intent?.getLongExtra(EXTRA_ORIGIN_TRIGGER_AT, 0L)
             ?.takeIf { it > 0L }
@@ -113,8 +125,9 @@ class AlarmAlertService : Service() {
         alertActionInFlight = false
 
         acquireWakeLock()
-        startForeground(alarmId.toInt(), buildNotification(alarmId, title))
+        startForegroundCompat(alarmId.toInt(), buildNotification(alarmId, title))
         startAlerting()
+        scheduleAutoTimeout(alarmId, title)
         presentAlert(alarmId, title)
     }
 
@@ -125,6 +138,7 @@ class AlarmAlertService : Service() {
 
     private fun startAlerting() {
         stopAlerting()
+        requestAlarmAudioFocus()
 
         runCatching {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -132,7 +146,11 @@ class AlarmAlertService : Service() {
             ringtone = RingtoneManager.getRingtone(applicationContext, uri)?.apply {
                 audioAttributes = AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    isLooping = true
+                }
                 play()
             }
         }
@@ -150,8 +168,107 @@ class AlarmAlertService : Service() {
     private fun stopAlerting() {
         runCatching { ringtone?.stop() }
         runCatching { vibrator?.cancel() }
+        abandonAlarmAudioFocus()
         ringtone = null
         vibrator = null
+    }
+
+    private fun requestAlarmAudioFocus() {
+        runCatching {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                .setAudioAttributes(attrs)
+                .build()
+            audioFocusRequest = request
+            audioManager.requestAudioFocus(request)
+        }
+    }
+
+    private fun abandonAlarmAudioFocus() {
+        val request = audioFocusRequest ?: return
+        audioFocusRequest = null
+        runCatching {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            audioManager.abandonAudioFocusRequest(request)
+        }
+    }
+
+    private fun scheduleAutoTimeout(alarmId: Long, title: String) {
+        cancelAutoTimeout()
+        val runnable = Runnable {
+            handleAlertTimeout(alarmId, title)
+        }
+        timeoutRunnable = runnable
+        mainHandler.postDelayed(runnable, ALERT_TIMEOUT_MS)
+    }
+
+    private fun cancelAutoTimeout() {
+        timeoutRunnable?.let(mainHandler::removeCallbacks)
+        timeoutRunnable = null
+    }
+
+    private fun handleAlertTimeout(alarmId: Long, title: String) {
+        if (currentAlarmId != alarmId || alertActionInFlight) return
+        alertActionInFlight = true
+        Log.i(TAG, "Auto-silencing unanswered alarmId=$alarmId after timeout")
+        silenceUiAndFeedback(alarmId)
+        postMissedNotification(alarmId, title)
+        serviceScope.launch {
+            try {
+                actionLogger.recordMissed(alarmId)
+                WidgetUpdater.updateAll(applicationContext)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "Failed to record missed alarmId=$alarmId", error)
+            } finally {
+                withContext(Dispatchers.Main) {
+                    if (currentAlarmId == alarmId) {
+                        clearAlertState(stopService = true)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun postMissedNotification(alarmId: Long, title: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            requestCodeFor(alarmId, REQUEST_OFFSET_MISSED),
+            Intent(this, com.smartclock.MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                data = Uri.parse("smartclock://missed/$alarmId")
+                putExtra(com.smartclock.MainActivity.EXTRA_OPEN_ALARM_ID, alarmId)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = NotificationCompat.Builder(this, SmartClockApp.CHANNEL_REMINDER)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("未接听提醒：$title")
+            .setContentText("已自动静音，点击查看提醒详情")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setAutoCancel(true)
+            .setContentIntent(openAppIntent)
+            .build()
+        nm.notify(requestCodeFor(alarmId, REQUEST_OFFSET_MISSED), notification)
+    }
+
+    private fun startForegroundCompat(notificationId: Int, notification: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                notificationId,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(notificationId, notification)
+        }
     }
 
     private fun dismissCurrentAlert() {
@@ -245,6 +362,7 @@ class AlarmAlertService : Service() {
     }
 
     private fun silenceUiAndFeedback(alarmId: Long) {
+        cancelAutoTimeout()
         overlay.hide()
         stopAlerting()
         if (alarmId != 0L) {
@@ -258,6 +376,7 @@ class AlarmAlertService : Service() {
         silenceUiAndFeedback(alarmId)
         activeAlarmId.compareAndSet(alarmId, 0L)
         currentAlarmId = 0L
+        currentTitle = DEFAULT_TITLE
         currentOriginTriggerAt = 0L
         currentVibrate = true
         currentSnoozeMinutes = DEFAULT_SNOOZE_MINUTES
@@ -311,7 +430,7 @@ class AlarmAlertService : Service() {
                 "\u5173\u95ed",
                 buildServiceActionPendingIntent(
                     action = ACTION_DISMISS,
-                    requestCode = alarmId.toInt() + 10
+                    requestCode = requestCodeFor(alarmId, REQUEST_OFFSET_DISMISS)
                 )
             )
         if (currentSnoozeMinutes > 0) {
@@ -320,7 +439,7 @@ class AlarmAlertService : Service() {
                 "\u7a0d\u540e $currentSnoozeMinutes \u5206\u949f",
                 buildServiceActionPendingIntent(
                     action = ACTION_SNOOZE,
-                    requestCode = alarmId.toInt() + 20,
+                    requestCode = requestCodeFor(alarmId, REQUEST_OFFSET_SNOOZE),
                     minutes = currentSnoozeMinutes
                 )
             )
@@ -345,13 +464,14 @@ class AlarmAlertService : Service() {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
+            data = Uri.parse("smartclock://alert-screen/$alarmId")
             putExtra(EXTRA_ALARM_ID, alarmId)
             putExtra(EXTRA_TITLE, title)
             putExtra(EXTRA_SNOOZE_MINUTES, currentSnoozeMinutes)
         }
         return PendingIntent.getActivity(
             this,
-            alarmId.toInt(),
+            requestCodeFor(alarmId, REQUEST_OFFSET_SCREEN),
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -364,6 +484,7 @@ class AlarmAlertService : Service() {
     ): PendingIntent {
         val intent = Intent(this, AlarmAlertService::class.java).apply {
             this.action = action
+            data = Uri.parse("smartclock://alert-action/$currentAlarmId/$action")
             putExtra(EXTRA_ALARM_ID, currentAlarmId)
             putExtra(EXTRA_ORIGIN_TRIGGER_AT, currentOriginTriggerAt)
             minutes?.let { putExtra(EXTRA_SNOOZE_MINUTES, it) }
@@ -375,6 +496,9 @@ class AlarmAlertService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
     }
+
+    private fun requestCodeFor(alarmId: Long, mask: Int): Int =
+        (alarmId.hashCode() and 0x0FFFFFFF) xor mask
 
     private fun launchAlarmScreen(alarmId: Long, title: String) {
         val pendingIntent = buildAlarmScreenPendingIntent(alarmId, title)
@@ -440,7 +564,12 @@ class AlarmAlertService : Service() {
 
         private const val DEFAULT_TITLE = "\u95f9\u949f"
         private const val DEFAULT_SNOOZE_MINUTES = 5
+        private const val ALERT_TIMEOUT_MS = 2 * 60 * 1000L
         private const val BOOTSTRAP_NOTIFICATION_ID = 0x53434C4B
+        private const val REQUEST_OFFSET_SCREEN = 0x10000000
+        private const val REQUEST_OFFSET_DISMISS = 0x20000000
+        private const val REQUEST_OFFSET_SNOOZE = 0x30000000
+        private const val REQUEST_OFFSET_MISSED = 0x40000000
         private const val TAG = "AlarmAlertService"
         private val activeAlarmId = AtomicLong(0L)
 

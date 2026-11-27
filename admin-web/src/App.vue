@@ -10,6 +10,7 @@ import {
   fetchUsers,
   hasStoredSession,
   login,
+  logoutBestEffort,
   setSessionTokens,
   updateUserStatus,
   type PageParams
@@ -72,6 +73,10 @@ async function handleLogin() {
   authLoading.value = true;
   try {
     const response = await login(loginForm);
+    if (response.user.role !== "ADMIN") {
+      ElMessage.error("该账号不是管理员，无法进入管理后台");
+      return;
+    }
     setSessionTokens(response.accessToken, response.refreshToken);
     loggedIn.value = true;
     ElMessage.success(`已登录：${response.user.nickname || response.user.role}`);
@@ -85,7 +90,8 @@ async function handleLogin() {
   }
 }
 
-function handleLogout() {
+async function handleLogout() {
+  await logoutBestEffort();
   clearSession();
   loggedIn.value = false;
   users.value = [];

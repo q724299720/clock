@@ -21,14 +21,19 @@ final class Request
     public static function fromGlobals(): self
     {
         $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
-        $headers = function_exists('getallheaders') ? getallheaders() : [];
-        $clientIp = $headers['X-Real-IP'] ?? ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1');
+        $rawHeaders = function_exists('getallheaders') ? getallheaders() : [];
+        $headers = array_change_key_case($rawHeaders, CASE_LOWER);
+        $remoteAddr = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
+        $trustedProxy = in_array($remoteAddr, ['127.0.0.1', '::1'], true);
+        $clientIp = ($trustedProxy && !empty($headers['x-real-ip']))
+            ? trim((string) $headers['x-real-ip'])
+            : $remoteAddr;
 
         return new self(
             method: strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET'),
             path: $path,
             query: $_GET,
-            headers: array_change_key_case($headers, CASE_LOWER),
+            headers: $headers,
             rawBody: file_get_contents('php://input') ?: '',
             clientIp: $clientIp,
         );

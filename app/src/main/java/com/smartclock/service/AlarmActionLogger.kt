@@ -20,6 +20,10 @@ class AlarmActionLogger @Inject constructor(
         record(alarmId, AlarmLogAction.SNOOZE)
     }
 
+    suspend fun recordMissed(alarmId: Long) {
+        record(alarmId, AlarmLogAction.MISSED)
+    }
+
     private suspend fun record(alarmId: Long, action: AlarmLogAction) {
         val alarm = alarmRepository.getById(alarmId) ?: return
         alarmLogRepository.record(

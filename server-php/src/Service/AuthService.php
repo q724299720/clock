@@ -137,35 +137,37 @@ final class AuthService
             throw new ApiException(400, 'refreshToken is required', 'bad_request');
         }
 
-        $stmt = $this->pdo->prepare(
-            'SELECT rt.id AS refresh_id, rt.user_id, rt.expires_at, rt.revoked_at,
-                    u.id, u.phone, u.email, u.nickname, u.role, u.status
-             FROM refresh_tokens rt
-             JOIN users u ON u.id = rt.user_id
-             WHERE rt.token_hash = :token_hash
-             LIMIT 1'
-        );
-        $stmt->execute([
-            ':token_hash' => $this->hashRefreshToken($refreshToken),
-        ]);
-        $record = $stmt->fetch();
-        if (!$record) {
-            throw new ApiException(401, 'invalid refresh token', 'unauthorized');
-        }
-
-        $now = Time::now();
-        $expiresAt = Time::parseDb((string) $record['expires_at']);
-        if ($record['revoked_at'] !== null || ($expiresAt !== null && $expiresAt < $now)) {
-            throw new ApiException(401, 'refresh token expired', 'unauthorized');
-        }
-
-        $user = $this->mapUser($record);
-        if ((int) $user['status'] !== 0) {
-            throw new ApiException(403, 'user is disabled', 'forbidden');
-        }
-
+        $tokenHash = $this->hashRefreshToken($refreshToken);
         $this->pdo->beginTransaction();
         try {
+            $stmt = $this->pdo->prepare(
+                'SELECT rt.id AS refresh_id, rt.user_id, rt.expires_at, rt.revoked_at,
+                        u.id, u.phone, u.email, u.nickname, u.role, u.status
+                 FROM refresh_tokens rt
+                 JOIN users u ON u.id = rt.user_id
+                 WHERE rt.token_hash = :token_hash
+                 LIMIT 1
+                 FOR UPDATE'
+            );
+            $stmt->execute([
+                ':token_hash' => $tokenHash,
+            ]);
+            $record = $stmt->fetch();
+            if (!$record) {
+                throw new ApiException(401, 'invalid refresh token', 'unauthorized');
+            }
+
+            $now = Time::now();
+            $expiresAt = Time::parseDb((string) $record['expires_at']);
+            if ($record['revoked_at'] !== null || ($expiresAt !== null && $expiresAt < $now)) {
+                throw new ApiException(401, 'refresh token expired', 'unauthorized');
+            }
+
+            $user = $this->mapUser($record);
+            if ((int) $user['status'] !== 0) {
+                throw new ApiException(403, 'user is disabled', 'forbidden');
+            }
+
             $revoke = $this->pdo->prepare(
                 'UPDATE refresh_tokens SET revoked_at = :revoked_at, last_used_at = :last_used_at WHERE id = :id'
             );
@@ -179,7 +181,9 @@ final class AuthService
             $this->pdo->commit();
             return $result;
         } catch (\Throwable $e) {
-            $this->pdo->rollBack();
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
             if ($e instanceof ApiException) {
                 throw $e;
             }

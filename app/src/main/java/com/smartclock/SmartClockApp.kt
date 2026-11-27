@@ -9,6 +9,7 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.smartclock.data.local.SessionStore
 import com.smartclock.data.repository.AlarmLogRepository
+import com.smartclock.data.repository.AlarmOccurrenceRepository
 import com.smartclock.data.repository.AlarmRepository
 import com.smartclock.data.repository.DeletedAlarmRepository
 import com.smartclock.data.sync.SyncScheduler
@@ -35,6 +36,7 @@ class SmartClockApp : Application(), Configuration.Provider {
     @Inject lateinit var deletedAlarmRepository: DeletedAlarmRepository
     @Inject lateinit var alarmRepository: AlarmRepository
     @Inject lateinit var alarmLogRepository: AlarmLogRepository
+    @Inject lateinit var alarmOccurrenceRepository: AlarmOccurrenceRepository
     @Inject lateinit var syncStateStore: SyncStateStore
     @Inject lateinit var wearBridgeGateway: HuaweiWearBridgeGateway
 
@@ -121,6 +123,7 @@ class SmartClockApp : Application(), Configuration.Provider {
     private fun cleanupDeletedAlarms() {
         appScope.launch {
             deletedAlarmRepository.deleteExpired()
+            alarmOccurrenceRepository.cleanupHistorical()
         }
     }
 

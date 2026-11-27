@@ -194,6 +194,63 @@ class AlarmOccurrenceRepositoryTest {
         assertEquals(60_000L, repo.getPendingByAlarm(10L).single().triggerAt)
     }
 
+    @Test
+    fun `cleanupHistorical deletes only old non-pending occurrences`() = runTest {
+        val now = 100_000L
+        val dao = FakeAlarmOccurrenceDao().apply {
+            insert(
+                AlarmOccurrenceEntity(
+                    alarmId = 1L,
+                    triggerAt = 1_000L,
+                    originTriggerAt = 1_000L,
+                    source = OccurrenceSource.PRIMARY.code,
+                    status = OccurrenceStatus.CANCELED.code,
+                    snoozeCount = 0,
+                    snoozeMinutes = 0,
+                    expiresAt = null,
+                    createdAt = 1_000L,
+                    updatedAt = 10_000L
+                )
+            )
+            insert(
+                AlarmOccurrenceEntity(
+                    alarmId = 1L,
+                    triggerAt = 2_000L,
+                    originTriggerAt = 2_000L,
+                    source = OccurrenceSource.PRIMARY.code,
+                    status = OccurrenceStatus.PENDING.code,
+                    snoozeCount = 0,
+                    snoozeMinutes = 0,
+                    expiresAt = null,
+                    createdAt = 2_000L,
+                    updatedAt = 10_000L
+                )
+            )
+            insert(
+                AlarmOccurrenceEntity(
+                    alarmId = 1L,
+                    triggerAt = 3_000L,
+                    originTriggerAt = 3_000L,
+                    source = OccurrenceSource.PRIMARY.code,
+                    status = OccurrenceStatus.CONSUMED.code,
+                    snoozeCount = 0,
+                    snoozeMinutes = 0,
+                    expiresAt = null,
+                    createdAt = 3_000L,
+                    updatedAt = 95_000L
+                )
+            )
+        }
+        val repo = AlarmOccurrenceRepository(dao)
+
+        val deleted = repo.cleanupHistorical(now = now, retentionMillis = 50_000L)
+
+        assertEquals(1, deleted)
+        assertNull(dao.getById(1L))
+        assertNotNull(dao.getById(2L))
+        assertNotNull(dao.getById(3L))
+    }
+
     private class FakeAlarmOccurrenceDao : AlarmOccurrenceDao {
         private val entities = linkedMapOf<Long, AlarmOccurrenceEntity>()
         private var nextId = 1L
@@ -328,6 +385,14 @@ class AlarmOccurrenceRepositoryTest {
                     entity
                 }
             }
+        }
+
+        override suspend fun deleteTerminalBefore(cutoff: Long, pendingStatus: Int): Int {
+            val toRemove = entities.values
+                .filter { it.status != pendingStatus && it.updatedAt < cutoff }
+                .map { it.id }
+            toRemove.forEach { entities.remove(it) }
+            return toRemove.size
         }
     }
 }

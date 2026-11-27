@@ -206,6 +206,44 @@ class ScheduleUtilTest {
     }
 
     @Test
+    fun `solar anniversary does not overflow when from is Jan 31 and target is in February`() {
+        val trigger = millis(2020, 2, 15, 9, 0)
+        val from = millis(2026, 1, 31, 8, 0)
+        val alarm = alarm(
+            type = AlarmType.ANNIVERSARY,
+            triggerTime = trigger,
+            anniversaryCalendar = CalendarType.SOLAR
+        )
+
+        assertEquals(millis(2026, 2, 15, 9, 0), ScheduleUtil.nextTrigger(alarm, from))
+    }
+
+    @Test
+    fun `leap day solar anniversary clamps to Feb 28 in non-leap year and returns to Feb 29 in leap year`() {
+        val trigger = millis(2024, 2, 29, 8, 0)
+        val alarm = alarm(
+            type = AlarmType.ANNIVERSARY,
+            triggerTime = trigger,
+            anniversaryCalendar = CalendarType.SOLAR
+        )
+
+        assertEquals(millis(2025, 2, 28, 8, 0), ScheduleUtil.nextTrigger(alarm, millis(2025, 1, 10, 8, 0)))
+        assertEquals(millis(2028, 2, 29, 8, 0), ScheduleUtil.nextTrigger(alarm, millis(2027, 3, 1, 8, 0)))
+    }
+
+    @Test
+    fun `monthly day 31 clamps to last day of shorter months`() {
+        val alarm = alarm(
+            type = AlarmType.MONTHLY,
+            triggerTime = millis(2026, 1, 31, 19, 0),
+            repeatMonthDays = 1 shl 31
+        )
+
+        assertEquals(millis(2026, 2, 28, 19, 0), ScheduleUtil.nextTrigger(alarm, millis(2026, 2, 1, 8, 0)))
+        assertEquals(millis(2026, 4, 30, 19, 0), ScheduleUtil.nextTrigger(alarm, millis(2026, 4, 1, 8, 0)))
+    }
+
+    @Test
     fun `end date before from disables future trigger`() {
         val alarm = alarm(
             type = AlarmType.WEEKLY,

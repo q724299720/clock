@@ -52,20 +52,29 @@ object CryptoUtil {
     }
 
     /**
-     * 解密 Base64(iv + ciphertext)。
-     * 若输入不是本机加密的密文（如本地联调直接放明文），解密失败时原样返回。
+     * 严格解密 Base64(iv + ciphertext)，用于本地会话 Token。
+     * 解密失败（例如跨设备备份恢复后 Keystore 密钥缺失或数据损坏）时返回 null，
+     * 避免把原始 Base64 密文当成明文凭证发送到服务端。
      */
-    fun decrypt(encoded: String): String {
-        if (encoded.isBlank()) return ""
-        return try {
+    fun decryptStrict(encoded: String): String? {
+        if (encoded.isBlank()) return null
+        return runCatching {
             val combined = Base64.decode(encoded, Base64.NO_WRAP)
+            if (combined.size <= IV_LENGTH) return null
             val iv = combined.copyOfRange(0, IV_LENGTH)
             val ct = combined.copyOfRange(IV_LENGTH, combined.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(TAG_LENGTH, iv))
             String(cipher.doFinal(ct), Charsets.UTF_8)
-        } catch (e: Exception) {
-            encoded // 兼容明文
-        }
+        }.getOrNull()
+    }
+
+    /**
+     * 解密 Base64(iv + ciphertext)。
+     * 若输入不是本机加密的密文（如本地联调直接放明文），解密失败时原样返回。
+     */
+    fun decrypt(encoded: String): String {
+        if (encoded.isBlank()) return ""
+        return decryptStrict(encoded) ?: encoded
     }
 }

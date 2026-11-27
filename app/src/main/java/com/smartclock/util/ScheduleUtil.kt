@@ -7,6 +7,7 @@ import com.smartclock.domain.model.CalendarType
 import com.smartclock.domain.model.ScheduleMode
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import java.util.Calendar
 
@@ -115,7 +116,11 @@ object ScheduleUtil {
         repeat(13 * 31 * intervalMonths) {
             val monthsFromAnchor = monthsBetween(anchor, calendar)
             val day = calendar.get(Calendar.DAY_OF_MONTH)
-            val selected = (alarm.repeatMonthDays and (1 shl day)) != 0
+            val lastDayOfMonth = calendar.getActualMaximum(Calendar.DAY_OF_MONTH)
+            val directlySelected = (alarm.repeatMonthDays and (1 shl day)) != 0
+            val clampedEndOfMonth = day == lastDayOfMonth &&
+                ((lastDayOfMonth + 1)..31).any { (alarm.repeatMonthDays and (1 shl it)) != 0 }
+            val selected = directlySelected || clampedEndOfMonth
             if (
                 selected &&
                 calendar.timeInMillis > from &&
@@ -149,22 +154,30 @@ object ScheduleUtil {
         minute: Int,
         intervalYears: Int
     ): Long {
-        val source = Calendar.getInstance().apply { timeInMillis = trigger }
-        val targetMonth = source.get(Calendar.MONTH)
-        val targetDay = source.get(Calendar.DAY_OF_MONTH)
-        val calendar = Calendar.getInstance().apply {
-            timeInMillis = from
-            set(Calendar.MONTH, targetMonth)
-            set(Calendar.DAY_OF_MONTH, targetDay)
-            set(Calendar.HOUR_OF_DAY, hour)
-            set(Calendar.MINUTE, minute)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
+        val zone = ZoneId.systemDefault()
+        val sourceDate = Instant.ofEpochMilli(trigger).atZone(zone).toLocalDate()
+        val fromDate = Instant.ofEpochMilli(from).atZone(zone).toLocalDate()
+        val targetMonth = sourceDate.monthValue
+        val targetDay = sourceDate.dayOfMonth
+        var year = maxOf(fromDate.year, sourceDate.year)
+        repeat(200) {
+            val yearsDiff = year - sourceDate.year
+            if (yearsDiff >= 0 && yearsDiff % intervalYears == 0) {
+                val clampedDay = targetDay.coerceAtMost(YearMonth.of(year, targetMonth).lengthOfMonth())
+                val candidate = LocalDate.of(year, targetMonth, clampedDay)
+                    .atTime(hour, minute)
+                    .atZone(zone)
+                    .toInstant()
+                    .toEpochMilli()
+                if (candidate > from) return candidate
+            }
+            year++
         }
-        while (calendar.timeInMillis <= from || !matchesYearInterval(source, calendar, intervalYears)) {
-            calendar.add(Calendar.YEAR, 1)
-        }
-        return calendar.timeInMillis
+        return LocalDate.of(year, targetMonth, targetDay.coerceAtMost(YearMonth.of(year, targetMonth).lengthOfMonth()))
+            .atTime(hour, minute)
+            .atZone(zone)
+            .toInstant()
+            .toEpochMilli()
     }
 
     private fun nextLunarAnniversary(

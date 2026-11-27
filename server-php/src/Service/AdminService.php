@@ -77,17 +77,37 @@ final class AdminService
             throw new ApiException(400, 'status is required', 'bad_request');
         }
         $status = (int) $payload['status'];
+        $nowDb = Time::toDb(Time::now());
 
-        $stmt = $this->pdo->prepare(
-            'UPDATE users SET status = :status, updated_at = :updated_at WHERE id = :id'
-        );
-        $stmt->execute([
-            ':status' => $status,
-            ':updated_at' => Time::toDb(Time::now()),
-            ':id' => $userId,
-        ]);
+        $this->pdo->beginTransaction();
+        try {
+            $stmt = $this->pdo->prepare(
+                'UPDATE users SET status = :status, updated_at = :updated_at WHERE id = :id'
+            );
+            $stmt->execute([
+                ':status' => $status,
+                ':updated_at' => $nowDb,
+                ':id' => $userId,
+            ]);
 
-        $this->logAudit($adminUserId, 'USER_STATUS_UPDATE', 'USER', (string) $userId, ['status' => $status], $ipAddress);
+            if ($status !== 0) {
+                $revokeStmt = $this->pdo->prepare(
+                    'UPDATE refresh_tokens SET revoked_at = :revoked_at WHERE user_id = :user_id AND revoked_at IS NULL'
+                );
+                $revokeStmt->execute([
+                    ':revoked_at' => $nowDb,
+                    ':user_id' => $userId,
+                ]);
+            }
+
+            $this->logAudit($adminUserId, 'USER_STATUS_UPDATE', 'USER', (string) $userId, ['status' => $status], $ipAddress);
+            $this->pdo->commit();
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
         return $this->getUser($userId);
     }
 

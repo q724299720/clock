@@ -56,8 +56,6 @@ try {
     $syncService = new SyncService($pdo);
     $adminService = new AdminService($pdo, $syncService);
 
-    $authService->ensureAdminBootstrap();
-
     $router = new Router();
     $authResolver = static function (string $requiredRole) use ($request, $jwtService) {
         $token = $request->bearerToken();

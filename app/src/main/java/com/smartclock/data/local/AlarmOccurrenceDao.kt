@@ -124,4 +124,11 @@ interface AlarmOccurrenceDao {
         cutoff: Long,
         updatedAt: Long
     )
+    @Query(
+        """
+        DELETE FROM alarm_occurrences
+        WHERE status != :pendingStatus AND updatedAt < :cutoff
+        """
+    )
+    suspend fun deleteTerminalBefore(cutoff: Long, pendingStatus: Int): Int
 }
