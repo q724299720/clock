@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,7 +50,6 @@ import com.smartclock.ui.alarm.AlarmViewModel
 import com.smartclock.ui.component.EmptyState
 import com.smartclock.ui.component.PageHero
 import com.smartclock.ui.component.TimelyBrandBar
-import com.smartclock.util.ReminderScheduleResolver
 import com.smartclock.util.TimeFormat
 import java.time.DayOfWeek
 import java.time.Instant
@@ -58,6 +58,8 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private enum class CalendarViewMode(val label: String) {
     MONTH("月"),
@@ -65,16 +67,10 @@ private enum class CalendarViewMode(val label: String) {
     DAY("日")
 }
 
-private data class CalendarOccurrence(
-    val alarm: Alarm,
-    val triggerAt: Long
-)
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReminderCalendarScreen(
     onEdit: (Long) -> Unit,
-    onAdd: (AlarmType) -> Unit,
     modifier: Modifier = Modifier,
     vm: AlarmViewModel = hiltViewModel()
 ) {
@@ -100,12 +96,18 @@ fun ReminderCalendarScreen(
             CalendarViewMode.DAY -> selectedDate to selectedDate.plusDays(1)
         }
     }
-    val occurrences = remember(alarms, range) {
-        expandOccurrences(
-            alarms = alarms,
-            startInclusive = range.first.atStartOfDay(zone).toInstant().toEpochMilli(),
-            endExclusive = range.second.atStartOfDay(zone).toInstant().toEpochMilli()
-        )
+    val occurrences by produceState(
+        initialValue = emptyList<CalendarOccurrence>(),
+        alarms,
+        range
+    ) {
+        value = withContext(Dispatchers.Default) {
+            CalendarOccurrenceCalculator.expand(
+                alarms = alarms,
+                startInclusive = range.first.atStartOfDay(zone).toInstant().toEpochMilli(),
+                endExclusive = range.second.atStartOfDay(zone).toInstant().toEpochMilli()
+            )
+        }
     }
     val occurrenceByDate = remember(occurrences, zone) {
         occurrences.groupBy { Instant.ofEpochMilli(it.triggerAt).atZone(zone).toLocalDate() }
@@ -629,21 +631,6 @@ private fun OccurrenceCard(
         }
     }
 }
-
-private fun expandOccurrences(
-    alarms: List<Alarm>,
-    startInclusive: Long,
-    endExclusive: Long
-): List<CalendarOccurrence> =
-    alarms.asSequence()
-        .filter { it.enabled }
-        .flatMap { alarm ->
-            ReminderScheduleResolver.occurrencesBetween(alarm, startInclusive, endExclusive)
-                .asSequence()
-                .map { CalendarOccurrence(alarm = alarm, triggerAt = it) }
-        }
-        .sortedBy { it.triggerAt }
-        .toList()
 
 private fun buildMonthCells(month: YearMonth): List<LocalDate?> {
     val firstDay = month.atDay(1)

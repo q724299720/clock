@@ -285,8 +285,18 @@ function alarmActionLabel(action: number) {
 }
 
 function weekdayLabels(bits: number) {
-  const labels = ["一", "二", "三", "四", "五", "六", "日"];
-  return labels.filter((_, index) => (bits & (1 << index)) !== 0).map((label) => `周${label}`);
+  const orderedDays: Array<[number, string]> = [
+    [1, "一"],
+    [2, "二"],
+    [3, "三"],
+    [4, "四"],
+    [5, "五"],
+    [6, "六"],
+    [0, "日"]
+  ];
+  return orderedDays
+    .filter(([bit]) => (bits & (1 << bit)) !== 0)
+    .map(([, label]) => `周${label}`);
 }
 
 function formatAlarmTime(row: any) {

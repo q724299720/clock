@@ -28,8 +28,8 @@ class BootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val userId = session.userIdFlow.first()
-                activeAlarmCoordinator.restoreForUser(userId)
-                WidgetUpdater.updateAll(context.applicationContext)
+                activeAlarmCoordinator.restoreAllForUser(userId)
+                WidgetUpdater.updateAll(context.applicationContext, force = true)
             } finally {
                 pending.finish()
             }

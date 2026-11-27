@@ -50,7 +50,7 @@ class AlarmLogRepository @Inject constructor(
     suspend fun countPending(userId: Long): Int = dao.countPendingSync(userId)
 
     suspend fun remapAlarmReferences(oldAlarmId: Long, newAlarmId: Long): Int {
-        if (oldAlarmId <= 0L || newAlarmId <= 0L || oldAlarmId == newAlarmId) return 0
+        if (oldAlarmId == 0L || newAlarmId <= 0L || oldAlarmId == newAlarmId) return 0
         return dao.remapAlarmId(oldAlarmId, newAlarmId)
     }
 

@@ -56,8 +56,7 @@ final class Time
             return null;
         }
 
-        return DateTimeImmutable::createFromInterface($value)
-            ->setTimezone(self::utc())
-            ->format('Y-m-d H:i:s.u');
+        $utc = DateTimeImmutable::createFromInterface($value)->setTimezone(self::utc());
+        return substr($utc->format('Y-m-d H:i:s.u'), 0, 23);
     }
 }

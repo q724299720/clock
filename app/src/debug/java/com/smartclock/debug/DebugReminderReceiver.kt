@@ -117,7 +117,8 @@ class DebugReminderReceiver : BroadcastReceiver() {
             type = AlarmType.ONCE,
             title = title,
             triggerTime = System.currentTimeMillis(),
-            enabled = false,
+            // The trigger test calls AlarmReceiver directly, which ignores disabled alarms.
+            enabled = true,
             alertPolicy = if (quiet) AlertPolicy.QUIET_REMINDER else AlertPolicy.WAKE_ALARM
         )
         val savedId = repository.save(debugAlarm)

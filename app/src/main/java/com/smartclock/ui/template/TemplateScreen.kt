@@ -156,7 +156,7 @@ private val TEMPLATES = listOf(
     AlarmTemplateCard(
         id = AlarmTemplateIds.WORKDAY,
         title = "法定工作日提醒",
-        description = "按中国调休规则提醒，补班日也会响",
+        description = "按已收录的调休数据提醒，创建时查看覆盖年份",
         type = AlarmType.WEEKLY,
         icon = Icons.Default.WorkHistory
     ),
@@ -170,7 +170,7 @@ private val TEMPLATES = listOf(
     AlarmTemplateCard(
         id = AlarmTemplateIds.RENT,
         title = "交房租",
-        description = "按每两个月一次的节奏提醒",
+        description = "默认每 2 个月，可在重复设置中修改",
         type = AlarmType.MONTHLY,
         icon = Icons.Default.Payments
     ),
@@ -191,7 +191,7 @@ private val TEMPLATES = listOf(
     AlarmTemplateCard(
         id = AlarmTemplateIds.LICENSE_REVIEW,
         title = "驾照年检",
-        description = "按两年周期提醒一次",
+        description = "默认每 2 年，请按实际要求修改周期",
         type = AlarmType.ANNIVERSARY,
         icon = Icons.Default.EventRepeat
     ),

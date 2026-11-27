@@ -64,6 +64,15 @@ class CountdownRuntimeStore @Inject constructor(
         }
     }
 
+    suspend fun remapAlarmId(oldAlarmId: Long, newAlarmId: Long) {
+        if (oldAlarmId == 0L || newAlarmId <= 0L || oldAlarmId == newAlarmId) return
+        context.countdownRuntimeDataStore.edit { prefs ->
+            if (prefs[keyAlarmId] == oldAlarmId) {
+                prefs[keyAlarmId] = newAlarmId
+            }
+        }
+    }
+
     suspend fun clearIfMatches(alarmId: Long) {
         context.countdownRuntimeDataStore.edit { prefs ->
             if (prefs[keyAlarmId] == alarmId) {

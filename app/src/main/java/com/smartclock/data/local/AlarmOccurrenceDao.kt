@@ -104,6 +104,15 @@ interface AlarmOccurrenceDao {
     @Query(
         """
         UPDATE alarm_occurrences
+        SET alarmId = :newAlarmId, updatedAt = :updatedAt
+        WHERE alarmId = :oldAlarmId
+        """
+    )
+    suspend fun remapAlarmId(oldAlarmId: Long, newAlarmId: Long, updatedAt: Long): Int
+
+    @Query(
+        """
+        UPDATE alarm_occurrences
         SET status = :expiredStatus, updatedAt = :updatedAt
         WHERE status = :pendingStatus AND source = :source AND expiresAt IS NOT NULL AND expiresAt < :cutoff
         """

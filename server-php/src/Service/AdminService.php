@@ -16,27 +16,45 @@ final class AdminService
     ) {
     }
 
-    public function listUsers(?string $query, int $limit): array
+    public function listUsers(?string $query, int $page = 1, int $pageSize = 20): array
     {
-        $limit = max(1, min($limit, 200));
+        $page = max(1, $page);
+        $pageSize = max(1, min($pageSize, 100));
+        $offset = ($page - 1) * $pageSize;
+
         if ($query === null || trim($query) === '') {
+            $countStmt = $this->pdo->prepare('SELECT COUNT(*) FROM users');
+            $countStmt->execute();
+            $total = (int) $countStmt->fetchColumn();
+
             $stmt = $this->pdo->prepare(
-                "SELECT id, phone, email, nickname, role, status FROM users ORDER BY id DESC LIMIT $limit"
+                "SELECT id, phone, email, nickname, role, status FROM users ORDER BY id DESC LIMIT $pageSize OFFSET $offset"
             );
             $stmt->execute();
         } else {
             $keyword = '%' . trim($query) . '%';
+            $countStmt = $this->pdo->prepare(
+                'SELECT COUNT(*) FROM users WHERE phone LIKE :kw OR email LIKE :kw OR nickname LIKE :kw'
+            );
+            $countStmt->execute([':kw' => $keyword]);
+            $total = (int) $countStmt->fetchColumn();
+
             $stmt = $this->pdo->prepare(
                 "SELECT id, phone, email, nickname, role, status
                  FROM users
                  WHERE phone LIKE :kw OR email LIKE :kw OR nickname LIKE :kw
                  ORDER BY id DESC
-                 LIMIT $limit"
+                 LIMIT $pageSize OFFSET $offset"
             );
             $stmt->execute([':kw' => $keyword]);
         }
 
-        return array_map([$this, 'mapUserDto'], $stmt->fetchAll());
+        return [
+            'items' => array_map([$this, 'mapUserDto'], $stmt->fetchAll()),
+            'total' => $total,
+            'page' => $page,
+            'pageSize' => $pageSize,
+        ];
     }
 
     public function getUser(int $userId): array
@@ -73,41 +91,68 @@ final class AdminService
         return $this->getUser($userId);
     }
 
-    public function listAlarms(?int $userId, ?string $query, int $limit): array
+    public function listAlarms(?int $userId, ?string $query, int $page = 1, int $pageSize = 20): array
     {
-        $limit = max(1, min($limit, 300));
+        $page = max(1, $page);
+        $pageSize = max(1, min($pageSize, 100));
+        $offset = ($page - 1) * $pageSize;
 
         if ($userId !== null && ($query === null || trim($query) === '')) {
+            $countStmt = $this->pdo->prepare('SELECT COUNT(*) FROM alarms WHERE user_id = :user_id');
+            $countStmt->execute([':user_id' => $userId]);
+            $total = (int) $countStmt->fetchColumn();
+
             $stmt = $this->pdo->prepare(
-                "SELECT * FROM alarms WHERE user_id = :user_id ORDER BY updated_at DESC LIMIT $limit"
+                "SELECT * FROM alarms WHERE user_id = :user_id ORDER BY updated_at DESC LIMIT $pageSize OFFSET $offset"
             );
             $stmt->execute([':user_id' => $userId]);
         } elseif ($userId !== null) {
             $keyword = '%' . trim((string) $query) . '%';
+            $countStmt = $this->pdo->prepare(
+                'SELECT COUNT(*) FROM alarms WHERE user_id = :user_id AND (title LIKE :kw OR client_uuid LIKE :kw)'
+            );
+            $countStmt->execute([':user_id' => $userId, ':kw' => $keyword]);
+            $total = (int) $countStmt->fetchColumn();
+
             $stmt = $this->pdo->prepare(
                 "SELECT * FROM alarms
                  WHERE user_id = :user_id AND (title LIKE :kw OR client_uuid LIKE :kw)
                  ORDER BY updated_at DESC
-                 LIMIT $limit"
+                 LIMIT $pageSize OFFSET $offset"
             );
             $stmt->execute([':user_id' => $userId, ':kw' => $keyword]);
         } elseif ($query === null || trim($query) === '') {
+            $countStmt = $this->pdo->prepare('SELECT COUNT(*) FROM alarms');
+            $countStmt->execute();
+            $total = (int) $countStmt->fetchColumn();
+
             $stmt = $this->pdo->prepare(
-                "SELECT * FROM alarms ORDER BY updated_at DESC LIMIT $limit"
+                "SELECT * FROM alarms ORDER BY updated_at DESC LIMIT $pageSize OFFSET $offset"
             );
             $stmt->execute();
         } else {
             $keyword = '%' . trim($query) . '%';
+            $countStmt = $this->pdo->prepare(
+                'SELECT COUNT(*) FROM alarms WHERE title LIKE :kw OR client_uuid LIKE :kw'
+            );
+            $countStmt->execute([':kw' => $keyword]);
+            $total = (int) $countStmt->fetchColumn();
+
             $stmt = $this->pdo->prepare(
                 "SELECT * FROM alarms
                  WHERE title LIKE :kw OR client_uuid LIKE :kw
                  ORDER BY updated_at DESC
-                 LIMIT $limit"
+                 LIMIT $pageSize OFFSET $offset"
             );
             $stmt->execute([':kw' => $keyword]);
         }
 
-        return array_map(fn (array $row) => $this->syncService->mapAlarm($row), $stmt->fetchAll());
+        return [
+            'items' => array_map(fn (array $row) => $this->syncService->mapAlarm($row), $stmt->fetchAll()),
+            'total' => $total,
+            'page' => $page,
+            'pageSize' => $pageSize,
+        ];
     }
 
     public function getAlarm(int $alarmId): array
@@ -169,22 +214,33 @@ final class AdminService
         return ['message' => 'ok'];
     }
 
-    public function listAlarmLogs(?int $userId, int $limit): array
+    public function listAlarmLogs(?int $userId, int $page = 1, int $pageSize = 20): array
     {
-        $limit = max(1, min($limit, 500));
+        $page = max(1, $page);
+        $pageSize = max(1, min($pageSize, 100));
+        $offset = ($page - 1) * $pageSize;
+
         if ($userId === null) {
+            $countStmt = $this->pdo->prepare('SELECT COUNT(*) FROM alarm_logs');
+            $countStmt->execute();
+            $total = (int) $countStmt->fetchColumn();
+
             $stmt = $this->pdo->prepare(
-                "SELECT * FROM alarm_logs ORDER BY fired_at DESC LIMIT $limit"
+                "SELECT * FROM alarm_logs ORDER BY fired_at DESC LIMIT $pageSize OFFSET $offset"
             );
             $stmt->execute();
         } else {
+            $countStmt = $this->pdo->prepare('SELECT COUNT(*) FROM alarm_logs WHERE user_id = :user_id');
+            $countStmt->execute([':user_id' => $userId]);
+            $total = (int) $countStmt->fetchColumn();
+
             $stmt = $this->pdo->prepare(
-                "SELECT * FROM alarm_logs WHERE user_id = :user_id ORDER BY fired_at DESC LIMIT $limit"
+                "SELECT * FROM alarm_logs WHERE user_id = :user_id ORDER BY fired_at DESC LIMIT $pageSize OFFSET $offset"
             );
             $stmt->execute([':user_id' => $userId]);
         }
 
-        return array_map(function (array $row): array {
+        $items = array_map(function (array $row): array {
             return [
                 'id' => (int) $row['id'],
                 'alarmId' => (int) $row['alarm_id'],
@@ -195,17 +251,31 @@ final class AdminService
                 'logHash' => (string) $row['log_hash'],
             ];
         }, $stmt->fetchAll());
+
+        return [
+            'items' => $items,
+            'total' => $total,
+            'page' => $page,
+            'pageSize' => $pageSize,
+        ];
     }
 
-    public function listAuditLogs(int $limit): array
+    public function listAuditLogs(int $page = 1, int $pageSize = 20): array
     {
-        $limit = max(1, min($limit, 500));
+        $page = max(1, $page);
+        $pageSize = max(1, min($pageSize, 100));
+        $offset = ($page - 1) * $pageSize;
+
+        $countStmt = $this->pdo->prepare('SELECT COUNT(*) FROM admin_audit_logs');
+        $countStmt->execute();
+        $total = (int) $countStmt->fetchColumn();
+
         $stmt = $this->pdo->prepare(
-            "SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT $limit"
+            "SELECT * FROM admin_audit_logs ORDER BY created_at DESC LIMIT $pageSize OFFSET $offset"
         );
         $stmt->execute();
 
-        return array_map(function (array $row): array {
+        $items = array_map(function (array $row): array {
             return [
                 'id' => (int) $row['id'],
                 'adminUserId' => (int) $row['admin_user_id'],
@@ -217,6 +287,13 @@ final class AdminService
                 'createdAt' => Time::toIso(Time::parseDb($row['created_at'] ?? null)),
             ];
         }, $stmt->fetchAll());
+
+        return [
+            'items' => $items,
+            'total' => $total,
+            'page' => $page,
+            'pageSize' => $pageSize,
+        ];
     }
 
     private function logAudit(int $adminUserId, string $action, string $targetType, ?string $targetId, mixed $detail, string $ipAddress): void
@@ -264,7 +341,7 @@ final class AdminService
             return mb_substr($normalized, 0, $maxLength, 'UTF-8');
         }
 
-        if (preg_match_all('/./us', $normalized, $matches) === 1) {
+        if (preg_match_all('/./us', $normalized, $matches) !== false) {
             return implode('', array_slice($matches[0], 0, $maxLength));
         }
 

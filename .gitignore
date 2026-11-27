@@ -32,6 +32,7 @@ server-php/public/index.html
 *.bak
 .tmp_cfr.jar
 tmp_*
+tmp/
 .tmp_*/
 tmp_device_db/
 tmp-*.png

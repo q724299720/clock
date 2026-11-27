@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.serialization")
     id("com.google.dagger.hilt.android")
     id("com.google.devtools.ksp")
 }
@@ -30,6 +31,12 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "API_BASE_URL", "\"${cfg("API_BASE_URL", "https://smartclock.example.com")}\"")
+        buildConfigField("String", "WEAR_PEER_PACKAGE", "\"${cfg("WEAR_PEER_PACKAGE", "com.qxm.clock")}\"")
+        buildConfigField(
+            "String",
+            "WEAR_PEER_FINGERPRINT",
+            "\"${cfg("WEAR_PEER_FINGERPRINT", "10A977263B0962ECBC57EBC91E5C04743A60731CA06F9260CDE7B76526E1E076")}\""
+        )
     }
 
     signingConfigs {
@@ -99,12 +106,14 @@ dependencies {
     ksp("androidx.room:room-compiler:2.6.1")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
 
     implementation("androidx.work:work-runtime-ktx:2.9.0")
     implementation("androidx.hilt:hilt-work:1.2.0")
     ksp("androidx.hilt:hilt-compiler:1.2.0")
 
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+    implementation("com.huawei.hms:wearengine:5.0.2.306")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.code.gson:gson:2.11.0")

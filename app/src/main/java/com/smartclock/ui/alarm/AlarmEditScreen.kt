@@ -2,6 +2,7 @@ package com.smartclock.ui.alarm
 
 import android.app.DatePickerDialog
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -38,6 +41,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +57,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartclock.domain.model.Alarm
 import com.smartclock.domain.model.AlarmTemplateIds
 import com.smartclock.domain.model.AlarmType
@@ -65,12 +70,12 @@ import com.smartclock.ui.component.TimeWheelPicker
 import com.smartclock.ui.component.WeekChipRow
 import com.smartclock.ui.theme.labelColorHex
 import com.smartclock.util.ReminderScheduleResolver
+import com.smartclock.util.WorkdayCoverage
 import com.smartclock.util.TimeFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.delay
 
 private enum class RepeatMode(val label: String) {
     ONCE("仅一次"),
@@ -109,9 +114,11 @@ private data class TemplateTimeSlot(
 private data class TimeSelection(
     val dateMillis: Long,
     val hour: Int,
-    val minute: Int,
-    val message: String? = null
+    val minute: Int
 )
+
+private fun editFingerprint(vararg values: Any?): String =
+    values.joinToString(separator = "\u0001") { it?.toString().orEmpty() }
 
 private const val EVERY_DAY_BITS = 0b1111111
 private val BATCH_TEMPLATE_IDS = setOf(AlarmTemplateIds.MEDICINE, AlarmTemplateIds.WATER)
@@ -128,7 +135,10 @@ fun AlarmEditScreen(
     vm: AlarmViewModel = hiltViewModel()
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    var loaded by remember { mutableStateOf(alarmId == 0L) }
+    val saveState by vm.saveState.collectAsStateWithLifecycle()
+    val isSaving = saveState is AlarmSaveState.Saving
+    var loaded by remember(alarmId) { mutableStateOf(false) }
+    var loadError by remember(alarmId) { mutableStateOf<String?>(null) }
     var sourceType by remember { mutableStateOf(type) }
     var selectedTemplateId by remember { mutableStateOf(templateId) }
     var originalAlarm by remember { mutableStateOf<Alarm?>(null) }
@@ -143,7 +153,7 @@ fun AlarmEditScreen(
     var durationHours by remember { mutableIntStateOf(0) }
     var durationMinutes by remember { mutableIntStateOf(5) }
     var durationSeconds by remember { mutableIntStateOf(0) }
-    var triggerDate by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var triggerDate by remember { mutableLongStateOf(startOfDay(System.currentTimeMillis())) }
     var lunar by remember { mutableStateOf(false) }
     var vibrate by remember { mutableStateOf(true) }
     var scheduleMode by remember { mutableStateOf(ScheduleMode.NORMAL) }
@@ -153,37 +163,45 @@ fun AlarmEditScreen(
     var selectedBatchSlotIds by remember { mutableStateOf(setOf<String>()) }
     var showRepeatSheet by remember { mutableStateOf(false) }
     var advancedExpanded by remember { mutableStateOf(false) }
-    var autoAdjustMessage by remember { mutableStateOf<String?>(null) }
-
+    var autoAdjustedNotice by remember { mutableStateOf<String?>(null) }
+    var initialFingerprint by remember(alarmId) { mutableStateOf<String?>(null) }
+    var showDiscardDialog by remember { mutableStateOf(false) }
     val templateSlots = remember(selectedTemplateId) { templateTimeSlots(selectedTemplateId) }
     val isBatchTemplate =
         alarmId == 0L && selectedTemplateId != null && selectedTemplateId in BATCH_TEMPLATE_IDS
     val overrideOnly = saveMode == AlarmSaveMode.OVERRIDE_NEXT && alarmId > 0L
 
-    LaunchedEffect(autoAdjustMessage) {
-        if (!autoAdjustMessage.isNullOrBlank()) {
-            delay(2400)
-            autoAdjustMessage = null
+    LaunchedEffect(saveState) {
+        if (saveState is AlarmSaveState.Success) {
+            vm.resetSaveState()
+            onDone()
         }
     }
 
     LaunchedEffect(alarmId, type, templateId) {
+        vm.resetSaveState()
+        loaded = false
+        loadError = null
         if (alarmId == 0L) {
             val now = System.currentTimeMillis()
+            val calendar = Calendar.getInstance().apply {
+                timeInMillis = now
+                add(Calendar.MINUTE, 10)
+            }
             originalAlarm = null
             sourceType = type
             selectedTemplateId = templateId
             title = ""
             note = ""
             label = null
-            hour = 7
-            minute = 0
+            hour = calendar.get(Calendar.HOUR_OF_DAY)
+            minute = calendar.get(Calendar.MINUTE)
             repeatMode = defaultRepeatMode(type)
-            weekBits = defaultWeekdayBits(now)
+            weekBits = defaultWeekdayBits(calendar.timeInMillis)
             durationHours = 0
             durationMinutes = 5
             durationSeconds = 0
-            triggerDate = now
+            triggerDate = startOfDay(calendar.timeInMillis)
             lunar = false
             vibrate = true
             scheduleMode = ScheduleMode.NORMAL
@@ -204,38 +222,45 @@ fun AlarmEditScreen(
                     weekBits = EVERY_DAY_BITS
                 }
             }
+            autoAdjustedNotice = null
             advancedExpanded = false
             loaded = true
             return@LaunchedEffect
         }
 
-        vm.getById(alarmId)?.let { alarm ->
-            originalAlarm = alarm
-            sourceType = alarm.type
-            selectedTemplateId = alarm.templateId
-            title = alarm.title
-            note = alarm.note.orEmpty()
-            label = alarm.label
-            vibrate = alarm.vibrate
-            lunar = alarm.anniversaryCalendar == CalendarType.LUNAR
-            scheduleMode = alarm.scheduleMode
-            intervalMonths = alarm.intervalMonths
-            intervalYears = alarm.intervalYears
-            snoozeMinutes = alarm.snoozeMinutes
+        val alarm = vm.getById(alarmId)
+        if (alarm == null) {
+            loadError = "未找到该提醒，它可能已被删除。"
+            loaded = true
+            return@LaunchedEffect
+        }
+        alarm.let { existingAlarm ->
+            originalAlarm = existingAlarm
+            sourceType = existingAlarm.type
+            selectedTemplateId = existingAlarm.templateId
+            title = existingAlarm.title
+            note = existingAlarm.note.orEmpty()
+            label = existingAlarm.label
+            vibrate = existingAlarm.vibrate
+            lunar = existingAlarm.anniversaryCalendar == CalendarType.LUNAR
+            scheduleMode = existingAlarm.scheduleMode
+            intervalMonths = existingAlarm.intervalMonths
+            intervalYears = existingAlarm.intervalYears
+            snoozeMinutes = existingAlarm.snoozeMinutes
             selectedBatchSlotIds = emptySet()
-            repeatMode = inferRepeatMode(alarm)
-            alarm.triggerTime?.let {
+            repeatMode = inferRepeatMode(existingAlarm)
+            existingAlarm.triggerTime?.let {
                 val calendar = Calendar.getInstance().apply { timeInMillis = it }
                 hour = calendar.get(Calendar.HOUR_OF_DAY)
                 minute = calendar.get(Calendar.MINUTE)
-                triggerDate = it
+                triggerDate = startOfDay(it)
             }
             weekBits = when {
                 repeatMode == RepeatMode.DAILY -> EVERY_DAY_BITS
-                alarm.repeatWeekdays != 0 -> alarm.repeatWeekdays
+                existingAlarm.repeatWeekdays != 0 -> existingAlarm.repeatWeekdays
                 else -> defaultWeekdayBits(triggerDate)
             }
-            alarm.durationSec?.let {
+            existingAlarm.durationSec?.let {
                 durationHours = it / 3600
                 durationMinutes = (it % 3600) / 60
                 durationSeconds = it % 60
@@ -246,22 +271,87 @@ fun AlarmEditScreen(
     }
 
     if (!loaded) return
+    loadError?.let { message ->
+        MissingAlarmScreen(message = message, onDone = onDone)
+        return
+    }
+
+    val draftFingerprint = editFingerprint(
+        sourceType,
+        selectedTemplateId,
+        title,
+        note,
+        label,
+        hour,
+        minute,
+        repeatMode,
+        weekBits,
+        durationHours,
+        durationMinutes,
+        durationSeconds,
+        triggerDate,
+        lunar,
+        vibrate,
+        scheduleMode,
+        intervalMonths,
+        intervalYears,
+        snoozeMinutes,
+        selectedBatchSlotIds.sorted()
+    )
+    LaunchedEffect(loaded, alarmId) {
+        initialFingerprint = draftFingerprint
+    }
+    val hasUnsavedChanges = initialFingerprint != null && initialFingerprint != draftFingerprint
+    fun requestClose() {
+        if (hasUnsavedChanges && !isSaving) {
+            showDiscardDialog = true
+        } else if (!isSaving) {
+            onDone()
+        }
+    }
+    BackHandler(enabled = !isSaving, onBack = ::requestClose)
 
     val isCountdown = sourceType == AlarmType.COUNTDOWN
     val batchSelectionInvalid = isBatchTemplate && selectedBatchSlotIds.isEmpty()
     val countdownInvalid = isCountdown && durationHours + durationMinutes + durationSeconds == 0
-    val canSave = !batchSelectionInvalid && !countdownInvalid
+    val oneTimeSelectionInvalid = !isCountdown &&
+        repeatMode == RepeatMode.ONCE &&
+        composeExactTrigger(triggerDate, hour, minute) <= System.currentTimeMillis()
+    val selectionErrorText = if (oneTimeSelectionInvalid) {
+        "所选时间已过，请调整日期或时间"
+    } else {
+        null
+    }
+    val canSave = !isSaving && !batchSelectionInvalid && !countdownInvalid && selectionErrorText == null
 
-    fun applyTimeSelection(dateMillis: Long, newHour: Int, newMinute: Int) {
-        val adjusted = if (!isCountdown && repeatMode == RepeatMode.ONCE) {
-            adjustOnceSelection(dateMillis, newHour, newMinute)
-        } else {
-            TimeSelection(dateMillis = dateMillis, hour = newHour, minute = newMinute)
+    fun normalizeOneTimeDate(dateMillis: Long, selectedHour: Int, selectedMinute: Int): Long {
+        val selectedDate = startOfDay(dateMillis)
+        if (repeatMode != RepeatMode.ONCE || isCountdown) return selectedDate
+        val now = System.currentTimeMillis()
+        if (selectedDate == startOfDay(now) &&
+            composeExactTrigger(selectedDate, selectedHour, selectedMinute) <= now
+        ) {
+            autoAdjustedNotice = "已自动顺延到明天"
+            return startOfDay(now + 24 * 60 * 60 * 1000L)
         }
-        triggerDate = adjusted.dateMillis
-        hour = adjusted.hour
-        minute = adjusted.minute
-        autoAdjustMessage = adjusted.message
+        autoAdjustedNotice = null
+        return selectedDate
+    }
+
+    fun applyTimeSelection(newHour: Int, newMinute: Int) {
+        hour = newHour
+        minute = newMinute
+        triggerDate = normalizeOneTimeDate(triggerDate, newHour, newMinute)
+    }
+
+    fun applyDateSelection(dateMillis: Long) {
+        triggerDate = normalizeOneTimeDate(dateMillis, hour, minute)
+    }
+
+    fun applyDateTimeSelection(dateMillis: Long, newHour: Int, newMinute: Int) {
+        triggerDate = normalizeOneTimeDate(dateMillis, newHour, newMinute)
+        hour = newHour
+        minute = newMinute
     }
 
     val saveAction = saveAction@{
@@ -350,7 +440,6 @@ fun AlarmEditScreen(
                 )
             )
         }
-        onDone()
     }
 
     if (showRepeatSheet && !isCountdown && !overrideOnly) {
@@ -402,7 +491,9 @@ fun AlarmEditScreen(
                     scheduleMode = ScheduleMode.NORMAL
                     weekBits = it
                 },
-                onLunarChange = { lunar = it }
+                onLunarChange = { lunar = it },
+                onIntervalMonthsChange = { intervalMonths = it },
+                onIntervalYearsChange = { intervalYears = it }
             )
         }
     }
@@ -426,7 +517,7 @@ fun AlarmEditScreen(
         selectedTemplateId,
         sourceType
     ) {
-        if (isCountdown) {
+        if (isCountdown || selectionErrorText != null) {
             null
         } else {
             val previewAlarm = buildAlarmForSave(
@@ -486,13 +577,13 @@ fun AlarmEditScreen(
             CenterAlignedTopAppBar(
                 title = {
                     Text(
-                        text = if (overrideOnly) "浠呮湰娆′慨鏀?" else topBarTitle(sourceType, repeatMode, selectedTemplateId),
+                        text = if (overrideOnly) "仅本次修改" else topBarTitle(sourceType, repeatMode, selectedTemplateId),
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onDone) {
+                    IconButton(onClick = ::requestClose, enabled = !isSaving) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "关闭"
@@ -501,15 +592,23 @@ fun AlarmEditScreen(
                 },
                 actions = {
                     IconButton(onClick = saveAction, enabled = canSave) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = "保存",
-                            tint = if (canSave) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outline
-                            }
-                        )
+                        if (isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.padding(10.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "保存",
+                                tint = if (canSave) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                }
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -525,6 +624,15 @@ fun AlarmEditScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp)
                 .verticalScroll(rememberScrollState())
         ) {
+            (saveState as? AlarmSaveState.Error)?.let { error ->
+                Text(
+                    text = error.message,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(top = 4.dp, start = 4.dp)
+                )
+            }
+
             if (selectedTemplateId != null && !overrideOnly) {
                 TemplateInfoCard(selectedTemplateId = selectedTemplateId!!)
             }
@@ -547,7 +655,7 @@ fun AlarmEditScreen(
                 TimeWheelPicker(
                     hour = hour,
                     minute = minute,
-                    onChange = { h, m -> applyTimeSelection(triggerDate, h, m) },
+                    onChange = { h, m -> applyTimeSelection(h, m) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 12.dp)
@@ -561,21 +669,32 @@ fun AlarmEditScreen(
                             hour = hour,
                             minute = minute
                         )
-                        applyTimeSelection(selection.dateMillis, selection.hour, selection.minute)
+                        applyDateTimeSelection(
+                            selection.dateMillis,
+                            selection.hour,
+                            selection.minute
+                        )
                     },
                     modifier = Modifier.padding(top = 12.dp)
                 )
 
-                AnimatedVisibility(visible = autoAdjustMessage != null) {
+                AnimatedVisibility(visible = selectionErrorText != null) {
                     InlineNotice(
-                        text = autoAdjustMessage.orEmpty(),
+                        text = selectionErrorText.orEmpty(),
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+                }
+
+                AnimatedVisibility(visible = autoAdjustedNotice != null) {
+                    InlineNotice(
+                        text = autoAdjustedNotice.orEmpty(),
                         modifier = Modifier.padding(top = 10.dp)
                     )
                 }
 
                 if (overrideOnly) {
                     InlineNotice(
-                        text = "鍙奖鍝嶄笅涓€娆℃彁閱掞紝涓嶄細淇敼榛樿鐨勯噸澶嶈鍒欍€?",
+                        text = "只影响下一次提醒，不会修改默认的重复规则。",
                         modifier = Modifier.padding(top = 10.dp)
                     )
                 }
@@ -600,7 +719,7 @@ fun AlarmEditScreen(
                                     selectedBatchSlotIds + slot.id
                                 }
                             } else {
-                                applyTimeSelection(triggerDate, slot.hour, slot.minute)
+                                applyTimeSelection(slot.hour, slot.minute)
                             }
                         }
                     )
@@ -654,7 +773,7 @@ fun AlarmEditScreen(
                                         null
                                     }
                                 ) { picked ->
-                                    applyTimeSelection(picked, hour, minute)
+                                    applyDateSelection(picked)
                                     if (repeatMode == RepeatMode.WEEKLY && weekBits == 0) {
                                         weekBits = defaultWeekdayBits(picked)
                                     }
@@ -678,6 +797,15 @@ fun AlarmEditScreen(
                         )
                     }
                 }
+            }
+
+            if (scheduleMode == ScheduleMode.WORKDAY_CN && !isCountdown) {
+                val coverageYear = maxOf(
+                    Calendar.getInstance().get(Calendar.YEAR),
+                    Calendar.getInstance().apply { timeInMillis = triggerDate }.get(Calendar.YEAR)
+                )
+                val coverageNotice = remember(coverageYear) { WorkdayCoverage.notice(coverageYear) }
+                InlineNotice(text = coverageNotice, modifier = Modifier.padding(top = 12.dp))
             }
 
             if (!previewText.isNullOrBlank()) {
@@ -781,6 +909,47 @@ fun AlarmEditScreen(
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(top = 12.dp, start = 4.dp)
                 )
+            }
+        }
+    }
+
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            title = { Text("放弃修改？") },
+            text = { Text("尚未保存的更改将会丢失。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDiscardDialog = false
+                    onDone()
+                }) { Text("放弃") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDiscardDialog = false }) { Text("继续编辑") }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MissingAlarmScreen(message: String, onDone: () -> Unit) {
+    Scaffold(
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = { Text("提醒不存在") },
+                navigationIcon = {
+                    IconButton(onClick = onDone) {
+                        Icon(Icons.Default.Close, contentDescription = "关闭")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(modifier = Modifier.padding(padding).padding(24.dp)) {
+            Text(text = message, style = MaterialTheme.typography.bodyLarge)
+            TextButton(onClick = onDone, modifier = Modifier.padding(top = 12.dp)) {
+                Text("返回提醒列表")
             }
         }
     }
@@ -898,12 +1067,12 @@ private fun TemplateTimeSlotRow(
 private fun TemplateInfoCard(selectedTemplateId: String) {
     val message = when (selectedTemplateId) {
         AlarmTemplateIds.BIRTHDAY -> "适合生日或纪念日提醒，可按年重复，也可以切换公历和农历。"
-        AlarmTemplateIds.WORKDAY -> "适合法定工作日提醒，补班日也会响。"
+        AlarmTemplateIds.WORKDAY -> "使用内置调休记录；请核对下方数据年份，未覆盖年份按周一至周五提醒。"
         AlarmTemplateIds.CREDIT_CARD -> "适合每月固定日期提醒，例如还款日。"
-        AlarmTemplateIds.RENT -> "适合两个月一次的固定支出提醒。"
+        AlarmTemplateIds.RENT -> "预设每 2 个月一次。请点击“重复”确认或修改周期后保存。"
         AlarmTemplateIds.MEDICINE -> "适合按饭后时段批量创建每日提醒。"
         AlarmTemplateIds.WATER -> "适合分散到一天中不同时间段，帮助你规律喝水。"
-        AlarmTemplateIds.LICENSE_REVIEW -> "适合两年一次的证件检查提醒。"
+        AlarmTemplateIds.LICENSE_REVIEW -> "预设每 2 年一次，仅为模板默认值。请按实际证件要求修改“重复”周期。"
         AlarmTemplateIds.SHIFT -> "适合轮班场景，先选班次，再微调时间。"
         else -> ""
     }
@@ -1014,6 +1183,15 @@ private fun SnoozeChipRow(
     }
 }
 
+@Composable
+private fun RepeatIntervalControl(value: Int, unit: String, onChange: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = { onChange(value - 1) }, enabled = value > 1) { Text("减少") }
+        Text("每 $value $unit", modifier = Modifier.weight(1f))
+        TextButton(onClick = { onChange(value + 1) }, enabled = value < 99) { Text("增加") }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RepeatSettingSheet(
@@ -1027,7 +1205,9 @@ private fun RepeatSettingSheet(
     onRepeatModeChange: (RepeatMode) -> Unit,
     onSelectWorkday: () -> Unit,
     onWeekBitsChange: (Int) -> Unit,
-    onLunarChange: (Boolean) -> Unit
+    onLunarChange: (Boolean) -> Unit,
+    onIntervalMonthsChange: (Int) -> Unit,
+    onIntervalYearsChange: (Int) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1086,7 +1266,10 @@ private fun RepeatSettingSheet(
         when {
             scheduleMode == ScheduleMode.WORKDAY_CN -> {
                 Text(
-                    text = "按中国法定工作日提醒，补班也会生效。",
+                    text = WorkdayCoverage.notice(maxOf(
+                        Calendar.getInstance().get(Calendar.YEAR),
+                        Calendar.getInstance().apply { timeInMillis = triggerDate }.get(Calendar.YEAR)
+                    )),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 14.dp)
@@ -1112,6 +1295,7 @@ private fun RepeatSettingSheet(
             repeatMode == RepeatMode.MONTHLY -> {
                 val day = Calendar.getInstance().apply { timeInMillis = triggerDate }
                     .get(Calendar.DAY_OF_MONTH)
+                RepeatIntervalControl(intervalMonths, "个月", onIntervalMonthsChange)
                 Text(
                     text = if (intervalMonths > 1) {
                         "每 $intervalMonths 个月提醒一次，固定在 $day 日。"
@@ -1125,6 +1309,7 @@ private fun RepeatSettingSheet(
             }
 
             repeatMode == RepeatMode.YEARLY -> {
+                RepeatIntervalControl(intervalYears, "年", onIntervalYearsChange)
                 Text(
                     text = "年提醒可以切换公历或农历。",
                     style = MaterialTheme.typography.bodyMedium,
@@ -1356,27 +1541,14 @@ private fun templateSlotSummary(
     templateId: String?,
     selectedIds: Set<String>,
     slots: List<TemplateTimeSlot>
-): String = when (templateId) {
-    AlarmTemplateIds.SHIFT -> "点击班次预设可以快速带入常用时间，再按你的排班勾选星期。"
-    AlarmTemplateIds.MEDICINE -> {
-        val count = slots.count { it.id in selectedIds }
-        if (count == 0) {
-            "可以同时选择多个吃药时段，保存后会一次创建多条每日提醒。"
-        } else {
-            "已选 $count 个吃药时段，保存后会批量生成每日提醒。"
-        }
+): String {
+    if (templateId == AlarmTemplateIds.SHIFT) {
+        return "点击班次预设可以快速带入常用时间，再按你的排班勾选星期。"
     }
-
-    AlarmTemplateIds.WATER -> {
-        val count = slots.count { it.id in selectedIds }
-        if (count == 0) {
-            "建议把喝水提醒分散到一天中不同时间段。"
-        } else {
-            "已选 $count 个喝水时段，保存后会批量生成每日提醒。"
-        }
-    }
-
-    else -> ""
+    val selected = slots.filter { it.id in selectedIds }
+    if (selected.isEmpty()) return "请选择至少一个时段。"
+    val times = selected.joinToString("、") { "%02d:%02d".format(it.hour, it.minute) }
+    return "保存后将创建 ${selected.size} 条提醒：$times。重复周期以下方设置为准。"
 }
 
 private fun batchTitle(
@@ -1561,41 +1733,6 @@ private fun quickTimeSelection(
             TimeSelection(calendar.timeInMillis, calendar.get(Calendar.HOUR_OF_DAY), calendar.get(Calendar.MINUTE))
         }
     }
-}
-
-private fun adjustOnceSelection(
-    dateMillis: Long,
-    hour: Int,
-    minute: Int
-): TimeSelection {
-    val now = System.currentTimeMillis()
-    var adjustedDate = dateMillis
-    var exactTrigger = composeExactTrigger(adjustedDate, hour, minute)
-    if (exactTrigger > now) {
-        return TimeSelection(adjustedDate, hour, minute)
-    }
-
-    val originalDay = startOfDay(dateMillis)
-    while (exactTrigger <= now) {
-        val calendar = Calendar.getInstance().apply {
-            timeInMillis = adjustedDate
-            add(Calendar.DAY_OF_MONTH, 1)
-        }
-        adjustedDate = calendar.timeInMillis
-        exactTrigger = composeExactTrigger(adjustedDate, hour, minute)
-    }
-
-    val message = if (startOfDay(adjustedDate) - originalDay == 86_400_000L) {
-        "当前时间已过去，已自动顺延到明天。"
-    } else {
-        "当前时间已过去，已自动顺延到下一个可用日期。"
-    }
-    return TimeSelection(
-        dateMillis = adjustedDate,
-        hour = hour,
-        minute = minute,
-        message = message
-    )
 }
 
 private fun showDatePicker(

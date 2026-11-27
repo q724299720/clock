@@ -45,11 +45,15 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.smartclock.util.TimeFormat
 import dagger.hilt.android.AndroidEntryPoint
+import com.smartclock.util.tomorrowReminderAt
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import kotlinx.coroutines.delay
 
 private data class AlarmScreenState(
     val alarmId: Long = 0L,
-    val title: String = "闹钟"
+    val title: String = "闹钟",
+    val snoozeMinutes: Int = 5
 )
 
 @AndroidEntryPoint
@@ -81,8 +85,10 @@ class FullScreenAlarmActivity : ComponentActivity() {
             BackHandler(onBack = ::dismissAlarm)
             AlarmScreen(
                 title = uiState.title,
+                snoozeMinutes = uiState.snoozeMinutes,
                 onClose = ::dismissAlarm,
-                onSnooze = ::snoozeAlarm
+                onSnooze = ::snoozeAlarm,
+                onSnoozeTomorrow = ::snoozeUntilTomorrow
             )
         }
     }
@@ -96,7 +102,9 @@ class FullScreenAlarmActivity : ComponentActivity() {
     private fun applyIntent(intent: Intent?) {
         val alarmId = intent?.getLongExtra(AlarmAlertService.EXTRA_ALARM_ID, 0L) ?: 0L
         val title = intent?.getStringExtra(AlarmAlertService.EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "闹钟"
-        uiState = AlarmScreenState(alarmId = alarmId, title = title)
+        val snoozeMinutes = intent?.getIntExtra(AlarmAlertService.EXTRA_SNOOZE_MINUTES, 5)
+            ?.coerceAtLeast(0) ?: 5
+        uiState = AlarmScreenState(alarmId = alarmId, title = title, snoozeMinutes = snoozeMinutes)
     }
 
     private fun dismissAlarm() {
@@ -106,7 +114,10 @@ class FullScreenAlarmActivity : ComponentActivity() {
 
     private fun snoozeAlarm(minutes: Int) {
         AlarmAlertService.snooze(this, uiState.alarmId, minutes)
-        finish()
+    }
+
+    private fun snoozeUntilTomorrow(triggerAt: Long) {
+        AlarmAlertService.snooze(this, uiState.alarmId, 0, deferUntil = triggerAt)
     }
 
     private fun registerAlertStoppedReceiver() {
@@ -128,13 +139,15 @@ class FullScreenAlarmActivity : ComponentActivity() {
 @Composable
 private fun AlarmScreen(
     title: String,
+    snoozeMinutes: Int,
     onClose: () -> Unit,
-    onSnooze: (Int) -> Unit
+    onSnooze: (Int) -> Unit,
+    onSnoozeTomorrow: (Long) -> Unit
 ) {
     val now by produceState(initialValue = System.currentTimeMillis()) {
         while (true) {
             value = System.currentTimeMillis()
-            delay(1000)
+            delay((60_000L - value % 60_000L).coerceAtLeast(1L))
         }
     }
 
@@ -192,29 +205,49 @@ private fun AlarmScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 18.dp, vertical = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text(
-                        text = "稍后提醒",
-                        color = Color.White.copy(alpha = 0.78f),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        listOf(5, 10, 30).forEach { minutes ->
-                            Button(
-                                onClick = { onSnooze(minutes) },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color.White.copy(alpha = 0.10f),
-                                    contentColor = Color.White
-                                )
-                            ) {
-                                Text("${minutes} 分钟")
+                    if (snoozeMinutes > 0) {
+                        Button(
+                            onClick = { onSnooze(snoozeMinutes) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("$snoozeMinutes 分钟后提醒")
+                        }
+                        Text(
+                            text = "稍后提醒",
+                            color = Color.White.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            listOf(10, 30).filter { it != snoozeMinutes }.forEach { minutes ->
+                                Button(
+                                    onClick = { onSnooze(minutes) },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White.copy(alpha = 0.10f),
+                                        contentColor = Color.White
+                                    )
+                                ) {
+                                    Text("${minutes} 分钟")
+                                }
                             }
+                        }
+                        val tomorrowAt = tomorrowReminderAt(now)
+                        Button(
+                            onClick = { onSnoozeTomorrow(tomorrowAt) },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White.copy(alpha = 0.10f),
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text("明天 ${TimeFormat.full(tomorrowAt)} 提醒")
                         }
                     }
                     Button(

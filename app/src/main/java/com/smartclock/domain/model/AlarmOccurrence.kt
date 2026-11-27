@@ -38,3 +38,11 @@ data class AlarmOccurrence(
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
+
+fun Alarm.allowsOccurrence(occurrence: AlarmOccurrence?): Boolean =
+    status == 0 && (enabled || (
+        (type == AlarmType.ONCE || type == AlarmType.COUNTDOWN) &&
+            occurrence?.alarmId == id &&
+            occurrence.source == OccurrenceSource.SNOOZE &&
+            occurrence.status == OccurrenceStatus.PENDING
+        ))

@@ -17,6 +17,8 @@ import androidx.compose.ui.Modifier
 import com.smartclock.data.local.SessionStore
 import com.smartclock.ui.SmartClockNav
 import com.smartclock.ui.theme.SmartClockTheme
+import com.smartclock.wear.bridge.HuaweiWearBridgeGateway
+import com.smartclock.wear.bridge.WearBridgePermissionCoordinator
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -28,7 +30,10 @@ data class MainLaunchRequest(
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var session: SessionStore
+    @Inject lateinit var wearBridgeGateway: HuaweiWearBridgeGateway
+    @Inject lateinit var wearBridgePermissionCoordinator: WearBridgePermissionCoordinator
     private var launchRequest by mutableStateOf<MainLaunchRequest?>(null)
+    private var wearPermissionChecked = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,6 +64,25 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         launchRequest = extractLaunchRequest(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (wearPermissionChecked) {
+            return
+        }
+        wearPermissionChecked = true
+        wearBridgePermissionCoordinator.checkDeviceManagerPermission(this) { granted ->
+            if (granted) {
+                wearBridgeGateway.start()
+                return@checkDeviceManagerPermission
+            }
+            wearBridgePermissionCoordinator.requestDeviceManagerPermission(this) { accepted ->
+                if (accepted) {
+                    wearBridgeGateway.start()
+                }
+            }
+        }
     }
 
     private fun extractLaunchRequest(intent: Intent?): MainLaunchRequest? {

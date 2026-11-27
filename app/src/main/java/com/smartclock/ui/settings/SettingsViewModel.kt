@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.smartclock.data.local.SessionStore
 import com.smartclock.data.remote.api.AuthenticationRequiredException
 import com.smartclock.data.repository.AlarmLogRepository
+import com.smartclock.data.repository.AlarmRepository
 import com.smartclock.data.repository.UserRepository
 import com.smartclock.data.sync.SyncCoordinator
 import com.smartclock.data.sync.SyncExecutionResult
@@ -44,6 +45,7 @@ data class PermissionCheck(
 data class SettingsUiState(
     val loggedIn: Boolean = false,
     val syncing: Boolean = false,
+    val pendingChangeCount: Int? = null,
     val requiresLogin: Boolean = false,
     val syncMessage: String? = null,
     val syncMessageIsError: Boolean = false,
@@ -72,6 +74,7 @@ class SettingsViewModel @Inject constructor(
     private val userRepo: UserRepository,
     private val sessionStore: SessionStore,
     private val alarmLogRepository: AlarmLogRepository,
+    private val alarmRepository: AlarmRepository,
     private val syncCoordinator: SyncCoordinator,
     private val syncStateStore: SyncStateStore,
     private val activeAlarmCoordinator: ActiveAlarmCoordinator,
@@ -86,6 +89,14 @@ class SettingsViewModel @Inject constructor(
         observeSessionState()
         observeRecentLogs()
         observeSyncState()
+        viewModelScope.launch {
+            sessionStore.userIdFlow
+                .flatMapLatest { userId ->
+                    _uiState.update { it.copy(pendingChangeCount = null) }
+                    alarmRepository.observePendingChangeCount(userId)
+                }
+                .collect { count -> _uiState.update { it.copy(pendingChangeCount = count) } }
+        }
     }
 
     fun refreshPermissionChecks() {

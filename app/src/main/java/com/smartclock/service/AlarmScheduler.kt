@@ -41,7 +41,7 @@ class AlarmScheduler @Inject constructor(
         val occurrence = occurrenceRepository.upsertPrimary(alarm.id, triggerAt)
         val broadcast = buildBroadcastPendingIntent(alarm.id, occurrence)
         val showIntent = if (alarm.alertPolicy == AlertPolicy.WAKE_ALARM) {
-            buildScreenPendingIntent(alarm.id, alarm.title)
+            buildScreenPendingIntent(alarm.id, alarm.title, alarm.snoozeMinutes)
         } else {
             null
         }
@@ -52,9 +52,10 @@ class AlarmScheduler @Inject constructor(
     suspend fun scheduleSnooze(
         alarmId: Long,
         originTriggerAt: Long,
-        minutes: Int
+        minutes: Int,
+        deferUntil: Long? = null
     ): AlarmOccurrence? {
-        val occurrence = occurrenceRepository.createSnooze(alarmId, originTriggerAt, minutes)
+        val occurrence = occurrenceRepository.createSnooze(alarmId, originTriggerAt, minutes, deferUntil = deferUntil)
             ?: return null
         val broadcast = buildBroadcastPendingIntent(alarmId, occurrence)
         exactAlarmCapability.scheduleRtcWakeup(occurrence.triggerAt, broadcast)
@@ -69,11 +70,15 @@ class AlarmScheduler @Inject constructor(
     }
 
     suspend fun cancel(alarmId: Long) {
+        cancelScheduled(alarmId)
+        occurrenceRepository.cancelPendingForAlarm(alarmId)
+    }
+
+    suspend fun cancelScheduled(alarmId: Long) {
         alarmManager.cancel(buildPrimaryPendingIntent(alarmId))
         occurrenceRepository.getPendingByAlarm(alarmId).forEach { occurrence ->
             alarmManager.cancel(buildBroadcastPendingIntent(alarmId, occurrence))
         }
-        occurrenceRepository.cancelPendingForAlarm(alarmId)
     }
 
     fun cancelOccurrence(alarmId: Long, occurrence: AlarmOccurrence) {
@@ -92,7 +97,7 @@ class AlarmScheduler @Inject constructor(
 
         val occurrence = occurrenceRepository.upsertPrimary(alarm.id, endAt)
         val broadcast = buildBroadcastPendingIntent(alarm.id, occurrence)
-        val showIntent = buildScreenPendingIntent(alarm.id, alarm.title)
+        val showIntent = buildScreenPendingIntent(alarm.id, alarm.title, alarm.snoozeMinutes)
         exactAlarmCapability.scheduleRtcWakeup(endAt, broadcast, showIntent)
         syncStateStore.setExactAlarmDegraded(!exactAlarmCapability.canScheduleExactAlarms())
 
@@ -141,13 +146,14 @@ class AlarmScheduler @Inject constructor(
         )
     }
 
-    private fun buildScreenPendingIntent(alarmId: Long, title: String): PendingIntent {
+    private fun buildScreenPendingIntent(alarmId: Long, title: String, snoozeMinutes: Int): PendingIntent {
         val intent = Intent(context, FullScreenAlarmActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(AlarmAlertService.EXTRA_ALARM_ID, alarmId)
             putExtra(AlarmAlertService.EXTRA_TITLE, title)
+            putExtra(AlarmAlertService.EXTRA_SNOOZE_MINUTES, snoozeMinutes)
         }
         return PendingIntent.getActivity(
             context,

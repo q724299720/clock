@@ -157,13 +157,13 @@ fun HomeScreen(
                 modifier = Modifier.padding(padding),
                 onEdit = onEditReminder,
                 onEditNext = onEditNextReminder,
-                onOpenDeleted = onOpenDeletedReminders
+                onOpenDeleted = onOpenDeletedReminders,
+                onAddCountdown = { onAddReminder(AlarmType.COUNTDOWN) }
             )
 
             HomeSection.CALENDAR -> ReminderCalendarScreen(
                 modifier = Modifier.padding(padding),
-                onEdit = onEditReminder,
-                onAdd = onAddReminder
+                onEdit = onEditReminder
             )
 
             HomeSection.TEMPLATES -> TemplateScreen(

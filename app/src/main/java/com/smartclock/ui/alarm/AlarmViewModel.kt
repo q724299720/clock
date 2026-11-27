@@ -22,10 +22,12 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -39,6 +41,13 @@ enum class AlarmSaveMode {
 
 sealed interface AlarmUiEvent {
     data class Deleted(val trashIds: List<Long>, val count: Int) : AlarmUiEvent
+}
+
+sealed interface AlarmSaveState {
+    data object Idle : AlarmSaveState
+    data object Saving : AlarmSaveState
+    data object Success : AlarmSaveState
+    data class Error(val message: String) : AlarmSaveState
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -69,19 +78,33 @@ class AlarmViewModel @Inject constructor(
 
     private val _events = MutableSharedFlow<AlarmUiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<AlarmUiEvent> = _events.asSharedFlow()
+    private val _saveState = MutableStateFlow<AlarmSaveState>(AlarmSaveState.Idle)
+    val saveState: StateFlow<AlarmSaveState> = _saveState.asStateFlow()
 
     fun byType(type: AlarmType): List<Alarm> = alarms.value.filter { it.type == type }
 
     fun save(alarm: Alarm, saveMode: AlarmSaveMode = AlarmSaveMode.NORMAL) {
-        viewModelScope.launch {
-            saveInternal(listOf(alarm), saveMode)
-        }
+        submitSave { saveInternal(listOf(alarm), saveMode) }
     }
 
     fun saveBatch(alarmsToCreate: List<Alarm>) {
         if (alarmsToCreate.isEmpty()) return
+        submitSave { saveInternal(alarmsToCreate, AlarmSaveMode.NORMAL) }
+    }
+
+    fun resetSaveState() {
+        _saveState.value = AlarmSaveState.Idle
+    }
+
+    private fun submitSave(action: suspend () -> Unit) {
+        if (_saveState.value is AlarmSaveState.Saving) return
         viewModelScope.launch {
-            saveInternal(alarmsToCreate, AlarmSaveMode.NORMAL)
+            _saveState.value = AlarmSaveState.Saving
+            runCatching { action() }
+                .onSuccess { _saveState.value = AlarmSaveState.Success }
+                .onFailure {
+                    _saveState.value = AlarmSaveState.Error("保存失败，请重试")
+                }
         }
     }
 
@@ -89,6 +112,7 @@ class AlarmViewModel @Inject constructor(
         alarmsToCreate: List<Alarm>,
         saveMode: AlarmSaveMode
     ) {
+        check(alarmsToCreate.isNotEmpty()) { "没有可保存的提醒" }
         val userId = currentUserId()
         val now = System.currentTimeMillis()
         alarmsToCreate.forEach { alarm ->
@@ -101,9 +125,10 @@ class AlarmViewModel @Inject constructor(
             } else {
                 alarm.copy(userId = userId)
             }
-            val prepared = prepareForSave(normalized, saveMode) ?: return@forEach
+            val prepared = prepareForSave(normalized, saveMode)
+                ?: error("提醒已不存在，请返回列表刷新后重试")
             val localId = repo.save(prepared)
-            val saved = repo.getById(localId) ?: return@forEach
+            val saved = repo.getById(localId) ?: error("提醒保存失败，请重试")
             if (saved.type == AlarmType.COUNTDOWN) {
                 stopOtherCountdowns(saved.id)
                 countdownStore.setRunning(
@@ -114,7 +139,7 @@ class AlarmViewModel @Inject constructor(
             }
             scheduler.schedule(saved)
         }
-        syncScheduler.scheduleImmediateSync()
+        scheduleCloudSyncIfLoggedIn()
         refreshWidgets()
     }
 
@@ -126,7 +151,7 @@ class AlarmViewModel @Inject constructor(
                 } else {
                     disableCountdown(alarm)
                 }
-                syncScheduler.scheduleImmediateSync()
+                scheduleCloudSyncIfLoggedIn()
                 refreshWidgets()
                 return@launch
             }
@@ -137,7 +162,7 @@ class AlarmViewModel @Inject constructor(
             } else {
                 scheduler.cancel(alarm.id)
             }
-            syncScheduler.scheduleImmediateSync()
+            scheduleCloudSyncIfLoggedIn()
             refreshWidgets()
         }
     }
@@ -152,7 +177,7 @@ class AlarmViewModel @Inject constructor(
             }
             repo.delete(alarm.id)
             _events.emit(AlarmUiEvent.Deleted(listOf(trashId), 1))
-            syncScheduler.scheduleImmediateSync()
+            scheduleCloudSyncIfLoggedIn()
             refreshWidgets()
         }
     }
@@ -172,7 +197,7 @@ class AlarmViewModel @Inject constructor(
             if (trashIds.isNotEmpty()) {
                 _events.emit(AlarmUiEvent.Deleted(trashIds, trashIds.size))
             }
-            syncScheduler.scheduleImmediateSync()
+            scheduleCloudSyncIfLoggedIn()
             refreshWidgets()
         }
     }
@@ -197,7 +222,7 @@ class AlarmViewModel @Inject constructor(
                     }
                 }
             }
-            syncScheduler.scheduleImmediateSync()
+            scheduleCloudSyncIfLoggedIn()
             refreshWidgets()
         }
     }
@@ -229,7 +254,7 @@ class AlarmViewModel @Inject constructor(
             val updated = ReminderScheduleResolver.skipNextOccurrence(alarm, anchor)
             val localId = repo.save(updated)
             repo.getById(localId)?.let { scheduler.schedule(it) }
-            syncScheduler.scheduleImmediateSync()
+            scheduleCloudSyncIfLoggedIn()
             refreshWidgets()
         }
     }
@@ -260,7 +285,7 @@ class AlarmViewModel @Inject constructor(
                 originalDurationSec = alarm.durationSec ?: runtime.originalDurationSec,
                 remainingSec = remainingSec
             )
-            syncScheduler.scheduleImmediateSync()
+            scheduleCloudSyncIfLoggedIn()
             refreshWidgets()
         }
     }
@@ -292,7 +317,7 @@ class AlarmViewModel @Inject constructor(
                 originalDurationSec = alarm.durationSec ?: runtime.originalDurationSec,
                 endAt = endAt
             )
-            syncScheduler.scheduleImmediateSync()
+            scheduleCloudSyncIfLoggedIn()
             refreshWidgets()
         }
     }
@@ -332,7 +357,7 @@ class AlarmViewModel @Inject constructor(
                     countdownStore.setPaused(alarm.id, originalDurationSec, remainingSec)
                 }
             }
-            syncScheduler.scheduleImmediateSync()
+            scheduleCloudSyncIfLoggedIn()
             refreshWidgets()
         }
     }
@@ -355,7 +380,7 @@ class AlarmViewModel @Inject constructor(
                 originalDurationSec = originalDurationSec,
                 remainingSec = originalDurationSec
             )
-            syncScheduler.scheduleImmediateSync()
+            scheduleCloudSyncIfLoggedIn()
             refreshWidgets()
         }
     }
@@ -364,11 +389,17 @@ class AlarmViewModel @Inject constructor(
 
     private suspend fun currentUserId(): Long = session.userIdFlow.first()
 
+    private suspend fun scheduleCloudSyncIfLoggedIn() {
+        if (currentUserId() > 0L) {
+            syncScheduler.scheduleDebouncedSync()
+        }
+    }
+
     private suspend fun prepareForSave(
         alarm: Alarm,
         saveMode: AlarmSaveMode
     ): Alarm? {
-        val existing = alarm.id.takeIf { it > 0L }?.let { repo.getById(it) }
+        val existing = alarm.id.takeIf { it != 0L }?.let { repo.getById(it) }
         return when (saveMode) {
             AlarmSaveMode.NORMAL -> {
                 when {
@@ -412,7 +443,7 @@ class AlarmViewModel @Inject constructor(
             }
         }
         if (restored.isNotEmpty()) {
-            syncScheduler.scheduleImmediateSync()
+            scheduleCloudSyncIfLoggedIn()
             refreshWidgets()
         }
     }

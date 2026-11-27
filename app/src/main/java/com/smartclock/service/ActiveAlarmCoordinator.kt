@@ -8,6 +8,7 @@ import com.smartclock.domain.model.Alarm
 import com.smartclock.domain.model.AlarmType
 import com.smartclock.domain.model.CountdownStatus
 import com.smartclock.domain.model.OccurrenceSource
+import com.smartclock.domain.model.allowsOccurrence
 import com.smartclock.util.ReminderScheduleResolver
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -67,8 +68,14 @@ class ActiveAlarmCoordinator @Inject constructor(
     }
 
     private suspend fun restoreAlarm(alarm: Alarm, now: Long) {
-        if (!alarm.enabled) {
+        if (alarm.status != 0) {
             occurrenceRepository.cancelPendingForAlarm(alarm.id)
+            clearCountdownRuntime(alarm.id)
+            return
+        }
+        if (!alarm.enabled) {
+            // One-shot alarms disable their primary schedule after firing; snoozes remain active.
+            restorePendingSnoozes(alarm, now)
             if (alarm.type == AlarmType.COUNTDOWN) {
                 val runtime = countdownStore.current()
                 val shouldKeepPausedState =
@@ -106,14 +113,18 @@ class ActiveAlarmCoordinator @Inject constructor(
                 endAt = normalized.triggerTime ?: now
             )
         }
-        occurrenceRepository.getPendingByAlarm(normalized.id)
-            .filter { it.source == OccurrenceSource.SNOOZE }
+        restorePendingSnoozes(normalized, now)
+    }
+
+    private suspend fun restorePendingSnoozes(alarm: Alarm, now: Long) {
+        occurrenceRepository.getPendingByAlarm(alarm.id)
+            .filter { it.source == OccurrenceSource.SNOOZE && alarm.allowsOccurrence(it) }
             .forEach { snooze ->
                 if ((snooze.expiresAt ?: Long.MAX_VALUE) < now) {
                     occurrenceRepository.markExpired(snooze.id)
-                    alarmScheduler.cancelOccurrence(normalized.id, snooze)
+                    alarmScheduler.cancelOccurrence(alarm.id, snooze)
                 } else {
-                    alarmScheduler.scheduleExistingSnooze(normalized.id, snooze)
+                    alarmScheduler.scheduleExistingSnooze(alarm.id, snooze)
                 }
             }
     }

@@ -11,10 +11,16 @@ import com.smartclock.data.remote.dto.toApiDto
 import com.smartclock.data.remote.dto.toDomain
 import com.smartclock.domain.model.Alarm
 import java.net.URLEncoder
+import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+data class RemoteAlarmPullResult(
+    val alarms: List<Alarm>,
+    val serverTimeMillis: Long?
+)
 
 @Singleton
 class AlarmRemoteDataSource @Inject constructor(
@@ -24,16 +30,28 @@ class AlarmRemoteDataSource @Inject constructor(
         const val TAG = "AlarmRemoteDataSource"
     }
 
-    suspend fun fetchSince(userId: Long, since: Long): List<Alarm> = withContext(Dispatchers.IO) {
+    suspend fun fetchSince(userId: Long, since: Long): List<Alarm> =
+        fetchSinceWithCursor(userId, since).alarms
+
+    suspend fun fetchSinceWithCursor(userId: Long, since: Long): RemoteAlarmPullResult = withContext(Dispatchers.IO) {
         if (since <= 0L) {
             val response = apiClient.get<ApiBootstrapResponse>("/api/v1/sync/bootstrap")
-            response.alarms.map { it.toDomain(userId) }
+            RemoteAlarmPullResult(
+                alarms = response.alarms.map { it.toDomain(userId) },
+                serverTimeMillis = parseServerTime(response.serverTime)
+            )
         } else {
-            val encoded = URLEncoder.encode(java.time.Instant.ofEpochMilli(since).toString(), Charsets.UTF_8.name())
+            val encoded = URLEncoder.encode(Instant.ofEpochMilli(since).toString(), Charsets.UTF_8.name())
             val response = apiClient.get<ApiAlarmPullResponse>("/api/v1/sync/alarms/pull?since=$encoded")
-            response.alarms.map { it.toDomain(userId) }
+            RemoteAlarmPullResult(
+                alarms = response.alarms.map { it.toDomain(userId) },
+                serverTimeMillis = parseServerTime(response.serverTime)
+            )
         }
     }
+
+    private fun parseServerTime(value: String?): Long? =
+        value?.takeIf { it.isNotBlank() }?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
 
     suspend fun pushAlarms(alarms: List<Alarm>): List<Alarm> = withContext(Dispatchers.IO) {
         if (alarms.isEmpty()) return@withContext emptyList()

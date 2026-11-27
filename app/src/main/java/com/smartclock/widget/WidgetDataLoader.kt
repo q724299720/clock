@@ -33,6 +33,13 @@ data class TodayWidgetLine(
     val titleText: String
 )
 
+data class WidgetRenderState(
+    val nextReminder: NextReminderWidgetState,
+    val todayLines: List<TodayWidgetLine>
+) {
+    fun signature(): Int = 31 * nextReminder.hashCode() + todayLines.hashCode()
+}
+
 object WidgetDataLoader {
     private val optimisticEnabled = ConcurrentHashMap<Long, Boolean>()
 
@@ -83,9 +90,10 @@ object WidgetDataLoader {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-    fun loadNextReminderState(context: Context): NextReminderWidgetState = runBlocking {
-        val next = loadAllScheduled(context).minByOrNull { it.triggerAt }
-        if (next == null) {
+    fun loadRenderState(context: Context, limit: Int = 4): WidgetRenderState = runBlocking {
+        val scheduled = loadAllScheduled(context)
+        val next = scheduled.minByOrNull { it.triggerAt }
+        val nextState = if (next == null) {
             NextReminderWidgetState(
                 timeText = context.getString(R.string.widget_no_reminder_time),
                 titleText = context.getString(R.string.widget_no_reminder_title),
@@ -99,16 +107,25 @@ object WidgetDataLoader {
                 enabled = next.enabled
             )
         }
-    }
 
-    fun loadTodayReminders(context: Context, limit: Int = 4): List<TodayWidgetLine> = runBlocking {
         val today = LocalDate.now()
-        loadAllScheduled(context)
+        val todayLines = scheduled
             .filter { Instant.ofEpochMilli(it.triggerAt).atZone(ZoneId.systemDefault()).toLocalDate() == today }
             .sortedBy { it.triggerAt }
             .take(limit)
             .map { TodayWidgetLine(it.alarmId, TimeFormat.hhmm(it.triggerAt), it.title) }
+
+        WidgetRenderState(
+            nextReminder = nextState,
+            todayLines = todayLines
+        )
     }
+
+    fun loadNextReminderState(context: Context): NextReminderWidgetState =
+        loadRenderState(context).nextReminder
+
+    fun loadTodayReminders(context: Context, limit: Int = 4): List<TodayWidgetLine> =
+        loadRenderState(context, limit).todayLines
 
     private suspend fun loadAllScheduled(context: Context): List<ScheduledReminder> {
         val entryPoint = EntryPointAccessors.fromApplication(

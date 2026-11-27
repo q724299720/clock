@@ -10,8 +10,34 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.smartclock.util.tomorrowReminderAt
 
 class AlarmOccurrenceRepositoryTest {
+
+    @Test
+    fun `tomorrow deferral uses displayed timestamp without consuming short snooze minutes`() = runTest {
+        val repo = AlarmOccurrenceRepository(FakeAlarmOccurrenceDao())
+        val now = System.currentTimeMillis()
+        val tomorrow = tomorrowReminderAt(now)
+        val deferred = repo.createSnooze(1L, now, 0, now = now, deferUntil = tomorrow)
+
+        assertEquals(tomorrow, deferred?.triggerAt)
+        assertEquals(0, deferred?.snoozeMinutes)
+        assertNotNull(repo.createSnooze(1L, now, 30, now = tomorrow))
+        assertNotNull(repo.createSnooze(1L, now, 30, now = tomorrow + 1))
+        assertNull(repo.createSnooze(1L, now, 5, now = tomorrow + 2))
+    }
+
+    @Test
+    fun `deferral rejects today and still respects action count`() = runTest {
+        val repo = AlarmOccurrenceRepository(FakeAlarmOccurrenceDao())
+        val now = System.currentTimeMillis()
+        assertNull(repo.createSnooze(1L, now, 0, now = now, deferUntil = now))
+        repeat(5) {
+            assertNotNull(repo.createSnooze(1L, now, 0, now = now, deferUntil = tomorrowReminderAt(now)))
+        }
+        assertNull(repo.createSnooze(1L, now, 0, now = now, deferUntil = tomorrowReminderAt(now)))
+    }
 
     @Test
     fun `snooze caps at five attempts`() = runTest {
@@ -126,6 +152,33 @@ class AlarmOccurrenceRepositoryTest {
         assertTrue(dao.getByAlarmStatusAnySource(7L, OccurrenceStatus.CANCELED.code).size >= 2)
     }
 
+    @Test
+    fun `remap alarm references migrates negative local id to positive server id`() = runTest {
+        val dao = FakeAlarmOccurrenceDao().apply {
+            insert(
+                AlarmOccurrenceEntity(
+                    alarmId = -1001L,
+                    triggerAt = 5_000L,
+                    originTriggerAt = 4_000L,
+                    source = OccurrenceSource.SNOOZE.code,
+                    status = OccurrenceStatus.PENDING.code,
+                    snoozeCount = 1,
+                    snoozeMinutes = 5,
+                    expiresAt = 10_000L,
+                    createdAt = 0L,
+                    updatedAt = 0L
+                )
+            )
+        }
+        val repo = AlarmOccurrenceRepository(dao)
+
+        val updated = repo.remapAlarmReferences(-1001L, 42L)
+
+        assertEquals(1, updated)
+        assertTrue(repo.getPendingByAlarm(-1001L).isEmpty())
+        assertEquals(1, repo.getPendingByAlarm(42L).size)
+    }
+
     private class FakeAlarmOccurrenceDao : AlarmOccurrenceDao {
         private val entities = linkedMapOf<Long, AlarmOccurrenceEntity>()
         private var nextId = 1L
@@ -221,6 +274,23 @@ class AlarmOccurrenceRepositoryTest {
                     entity
                 }
             }
+        }
+
+        override suspend fun remapAlarmId(
+            oldAlarmId: Long,
+            newAlarmId: Long,
+            updatedAt: Long
+        ): Int {
+            var count = 0
+            entities.replaceAll { _, entity ->
+                if (entity.alarmId == oldAlarmId) {
+                    count++
+                    entity.copy(alarmId = newAlarmId, updatedAt = updatedAt)
+                } else {
+                    entity
+                }
+            }
+            return count
         }
 
         override suspend fun expirePendingSnoozes(

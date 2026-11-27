@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -56,6 +57,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -74,6 +76,7 @@ import com.smartclock.domain.model.CountdownStatus
 import com.smartclock.domain.model.ScheduleMode
 import com.smartclock.ui.alarm.AlarmUiEvent
 import com.smartclock.ui.alarm.AlarmViewModel
+import com.smartclock.ui.component.SwipeRevealDeleteContainer
 import com.smartclock.ui.theme.TimeDisplayStyle
 import com.smartclock.util.ReminderScheduleResolver
 import java.text.SimpleDateFormat
@@ -82,24 +85,26 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
 
-private enum class ReminderTimeFilter(val label: String) {
+internal enum class ReminderTimeFilter(val label: String) {
     ALL("全部"),
     TODAY("今天"),
     WEEK("本周"),
     PAST("已过期")
 }
 
-private enum class ReminderTypeFilter(val label: String) {
+internal enum class ReminderTypeFilter(val label: String) {
     ALL("全部"),
     NORMAL("普通"),
     ANNIVERSARY("纪念日"),
     COUNTDOWN("倒计时")
 }
 
-private data class ReminderSection(
+internal data class ReminderSection(
     val key: String,
     val title: String,
     val alarms: List<Alarm>
@@ -115,6 +120,7 @@ fun ReminderInboxScreen(
     onEdit: (Long) -> Unit,
     onEditNext: (Long) -> Unit,
     onOpenDeleted: () -> Unit,
+    onAddCountdown: () -> Unit,
     modifier: Modifier = Modifier,
     vm: AlarmViewModel = hiltViewModel()
 ) {
@@ -130,19 +136,16 @@ fun ReminderInboxScreen(
     var showMoreMenu by rememberSaveable { mutableStateOf(false) }
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
+    var revealedAlarmId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val listState = rememberLazyListState()
     val now by produceState(
         initialValue = System.currentTimeMillis(),
-        countdownRuntime?.alarmId,
-        countdownRuntime?.status,
-        countdownRuntime?.endAt,
-        countdownRuntime?.remainingSec
+        Unit
     ) {
-        value = System.currentTimeMillis()
-        if (countdownRuntime?.status == CountdownStatus.RUNNING) {
-            while (true) {
-                delay(1000)
-                value = System.currentTimeMillis()
-            }
+        while (true) {
+            val current = System.currentTimeMillis()
+            value = current
+            delay((60_000L - current % 60_000L).coerceAtLeast(1L))
         }
     }
 
@@ -167,17 +170,28 @@ fun ReminderInboxScreen(
         }
     }
 
-    val filteredAlarms = remember(alarms, countdownRuntime, timeFilter, typeFilter, searchQuery) {
-        alarms
-            .filterBy(typeFilter)
-            .filterBy(timeFilter, countdownRuntime)
-            .filterBySearch(searchQuery, countdownRuntime)
-            .sortedBy { reminderSortTime(it, countdownRuntime) }
+    val projection by produceState(
+        initialValue = ReminderInboxProjection(emptyList(), emptyList()),
+        alarms,
+        countdownRuntime,
+        now,
+        timeFilter,
+        typeFilter,
+        searchQuery
+    ) {
+        value = withContext(Dispatchers.Default) {
+            buildReminderInboxProjection(
+                alarms = alarms,
+                countdownRuntime = countdownRuntime,
+                now = now,
+                timeFilter = timeFilter,
+                typeFilter = typeFilter,
+                searchQuery = searchQuery
+            )
+        }
     }
-
-    val sections = remember(filteredAlarms, countdownRuntime) {
-        buildReminderSections(filteredAlarms, countdownRuntime)
-    }
+    val filteredAlarms = projection.filteredAlarms
+    val sections = projection.sections
 
     val enabledCount = remember(alarms) { alarms.count { it.enabled } }
     val visibleSelectedAlarms = remember(filteredAlarms, selectedIds) {
@@ -185,9 +199,25 @@ fun ReminderInboxScreen(
     }
     val allSelected = filteredAlarms.isNotEmpty() && filteredAlarms.all { it.id in selectedIds }
 
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .collectLatest { isScrolling ->
+                if (isScrolling) revealedAlarmId = null
+            }
+    }
+
+    LaunchedEffect(timeFilter, typeFilter, searchQuery, selectionMode) {
+        revealedAlarmId = null
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(end = 80.dp)
+            )
+        }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -253,6 +283,15 @@ fun ReminderInboxScreen(
                 }
             }
 
+            if (typeFilter == ReminderTypeFilter.COUNTDOWN && !selectionMode) {
+                Button(
+                    onClick = onAddCountdown,
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                ) {
+                    Text("新建倒计时")
+                }
+            }
+
             if (selectionMode) {
                 SelectionActionBar(
                     count = selectedIds.size,
@@ -279,6 +318,7 @@ fun ReminderInboxScreen(
                 )
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(top = if (selectionMode) 12.dp else 18.dp),
@@ -296,6 +336,9 @@ fun ReminderInboxScreen(
                                 countdownRuntime = countdownRuntime?.takeIf { it.alarmId == alarm.id },
                                 selectionMode = selectionMode,
                                 selected = alarm.id in selectedIds,
+                                isRevealed = revealedAlarmId == alarm.id,
+                                anyItemRevealed = revealedAlarmId != null,
+                                onRevealRequest = { revealedAlarmId = it },
                                 onClick = {
                                     if (selectionMode) {
                                         selectedIds = selectedIds.toggle(alarm.id)
@@ -529,36 +572,64 @@ private fun ReminderCardCompact(
     onSkipToday: (() -> Unit)? = null,
     onEditNext: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    isRevealed: Boolean,
+    anyItemRevealed: Boolean,
+    onRevealRequest: (Long?) -> Unit,
     selectionMode: Boolean = false,
     selected: Boolean = false,
     showActions: Boolean = true
 ) {
+    val displayNow by produceState(
+        initialValue = now,
+        alarm.id,
+        countdownRuntime?.status,
+        countdownRuntime?.endAt
+    ) {
+        if (alarm.type != AlarmType.COUNTDOWN || countdownRuntime?.status != CountdownStatus.RUNNING) {
+            value = now
+            return@produceState
+        }
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
     var showActionsMenu by remember(alarm.id) { mutableStateOf(false) }
     val supportsNextActions = alarm.type != AlarmType.ONCE && alarm.type != AlarmType.COUNTDOWN
     val dividerHeight = 42.dp
-    val timeAreaWidth = if (alarm.type == AlarmType.COUNTDOWN) 132.dp else 118.dp
+    // Reserve a dedicated touch target for the top-right actions menu so 12:20 never clips beneath it.
+    val timeAreaWidth = if (alarm.type == AlarmType.COUNTDOWN) 132.dp else 128.dp
     val timeFontSize = if (alarm.type == AlarmType.COUNTDOWN) 22.sp else 31.5.sp
     val timeLineHeight = if (alarm.type == AlarmType.COUNTDOWN) 24.sp else 31.5.sp
-
-    Surface(
+    val canRevealDelete = !selectionMode && onDelete != null
+    SwipeRevealDeleteContainer(
+        itemId = alarm.id,
+        isRevealed = isRevealed,
+        anyItemRevealed = anyItemRevealed,
+        enabled = canRevealDelete,
+        onRevealRequest = onRevealRequest,
+        onForegroundClick = onClick,
+        onForegroundLongClick = onLongPress,
+        onDelete = { onDelete?.invoke() },
         modifier = modifier
-            .fillMaxWidth()
-            .combinedClickable(onClick = onClick, onLongClick = onLongPress),
-        color = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.82f)
-        ),
-        shadowElevation = 3.dp
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+    ) { foregroundModifier ->
+        Surface(
+            modifier = foregroundModifier,
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(
+                1.dp,
+                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.82f)
+            ),
+            shadowElevation = 3.dp
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             if (selectionMode) {
                 Surface(
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
@@ -595,7 +666,7 @@ private fun ReminderCardCompact(
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
-                        text = timeText(alarm, countdownRuntime, now),
+                        text = timeText(alarm, countdownRuntime, displayNow),
                         style = TimeDisplayStyle.copy(
                             fontSize = timeFontSize,
                             lineHeight = timeLineHeight
@@ -613,7 +684,7 @@ private fun ReminderCardCompact(
                     if (!selectionMode && showActions) {
                         Box(modifier = Modifier.align(Alignment.TopEnd)) {
                             Surface(
-                                modifier = Modifier.combinedClickable(onClick = { showActionsMenu = true }),
+                                modifier = Modifier.clickable { showActionsMenu = true },
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                             ) {
@@ -707,7 +778,7 @@ private fun ReminderCardCompact(
                     }
 
                     Text(
-                        text = reminderSubtitle(alarm, countdownRuntime, now),
+                        text = reminderSubtitle(alarm, countdownRuntime, displayNow),
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 10.sp, lineHeight = 13.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -740,6 +811,7 @@ private fun ReminderCardCompact(
                         )
                     )
                 }
+            }
             }
         }
     }
@@ -783,6 +855,32 @@ private fun TypeFilterSheet(
     }
 }
 
+internal data class ReminderInboxProjection(
+    val filteredAlarms: List<Alarm>,
+    val sections: List<ReminderSection>
+)
+
+internal fun buildReminderInboxProjection(
+    alarms: List<Alarm>,
+    countdownRuntime: CountdownRuntime?,
+    now: Long,
+    timeFilter: ReminderTimeFilter,
+    typeFilter: ReminderTypeFilter,
+    searchQuery: String
+): ReminderInboxProjection {
+    val filteredAlarms = alarms
+        .filterBy(typeFilter)
+        .filterBy(timeFilter, countdownRuntime, now)
+        .filterBySearch(searchQuery, countdownRuntime, now)
+        .map { it to reminderSortTime(it, countdownRuntime, now) }
+        .sortedBy { it.second }
+        .map { it.first }
+    return ReminderInboxProjection(
+        filteredAlarms = filteredAlarms,
+        sections = buildReminderSections(filteredAlarms, countdownRuntime, now)
+    )
+}
+
 private fun List<Alarm>.filterBy(typeFilter: ReminderTypeFilter): List<Alarm> = filter { alarm ->
     when (typeFilter) {
         ReminderTypeFilter.ALL -> true
@@ -794,13 +892,13 @@ private fun List<Alarm>.filterBy(typeFilter: ReminderTypeFilter): List<Alarm> = 
 
 private fun List<Alarm>.filterBy(
     timeFilter: ReminderTimeFilter,
-    countdownRuntime: CountdownRuntime?
+    countdownRuntime: CountdownRuntime?,
+    now: Long
 ): List<Alarm> {
     if (timeFilter == ReminderTimeFilter.ALL) return this
 
     val today = LocalDate.now()
     val weekEnd = today.plusDays(6)
-    val now = System.currentTimeMillis()
     return filter { alarm ->
         val runtime = countdownRuntime?.takeIf { it.alarmId == alarm.id }
         val triggerAt = reminderReferenceTime(alarm, runtime, now)
@@ -815,23 +913,24 @@ private fun List<Alarm>.filterBy(
 
 private fun List<Alarm>.filterBySearch(
     query: String,
-    countdownRuntime: CountdownRuntime?
+    countdownRuntime: CountdownRuntime?,
+    now: Long
 ): List<Alarm> {
     val normalized = query.trim()
     if (normalized.isBlank()) return this
     return filter { alarm ->
         val runtime = countdownRuntime?.takeIf { it.alarmId == alarm.id }
-        alarm.searchBlob(runtime).contains(normalized, ignoreCase = true)
+        alarm.searchBlob(runtime, now).contains(normalized, ignoreCase = true)
     }
 }
 
 private fun buildReminderSections(
     alarms: List<Alarm>,
-    countdownRuntime: CountdownRuntime?
+    countdownRuntime: CountdownRuntime?,
+    now: Long
 ): List<ReminderSection> {
     if (alarms.isEmpty()) return emptyList()
 
-    val now = System.currentTimeMillis()
     val today = LocalDate.now()
     val tomorrow = today.plusDays(1)
     val weekEnd = today.plusDays(6)
@@ -844,6 +943,7 @@ private fun buildReminderSections(
     val weekItems = mutableListOf<Alarm>()
     val monthItems = mutableListOf<Alarm>()
     val yearItems = mutableListOf<Alarm>()
+    val laterItems = mutableListOf<Alarm>()
     val pastItems = mutableListOf<Alarm>()
 
     alarms.forEach { alarm ->
@@ -865,7 +965,7 @@ private fun buildReminderSections(
             triggerDate <= weekEnd -> weekItems += alarm
             triggerDate <= monthEnd -> monthItems += alarm
             triggerDate <= yearEnd -> yearItems += alarm
-            else -> yearItems += alarm
+            else -> laterItems += alarm
         }
     }
 
@@ -876,13 +976,14 @@ private fun buildReminderSections(
         if (weekItems.isNotEmpty()) add(ReminderSection("week", "一周内", weekItems))
         if (monthItems.isNotEmpty()) add(ReminderSection("month", "一月内", monthItems))
         if (yearItems.isNotEmpty()) add(ReminderSection("year", "一年内", yearItems))
+        if (laterItems.isNotEmpty()) add(ReminderSection("later", "一年以后", laterItems))
         if (pastItems.isNotEmpty()) add(ReminderSection("past", "已过期", pastItems))
     }
 }
 
-private fun reminderSortTime(alarm: Alarm, countdownRuntime: CountdownRuntime?): Long {
+private fun reminderSortTime(alarm: Alarm, countdownRuntime: CountdownRuntime?, now: Long): Long {
     val runtime = countdownRuntime?.takeIf { it.alarmId == alarm.id }
-    return reminderReferenceTime(alarm, runtime, System.currentTimeMillis()) ?: Long.MAX_VALUE
+    return reminderReferenceTime(alarm, runtime, now) ?: Long.MAX_VALUE
 }
 
 private fun reminderReferenceTime(
@@ -910,7 +1011,7 @@ private fun isPastAlarm(
     else -> false
 }
 
-private fun Alarm.searchBlob(runtime: CountdownRuntime?): String = buildString {
+private fun Alarm.searchBlob(runtime: CountdownRuntime?, now: Long): String = buildString {
     append(title)
     append(' ')
     append(note.orEmpty())
@@ -919,9 +1020,9 @@ private fun Alarm.searchBlob(runtime: CountdownRuntime?): String = buildString {
     append(' ')
     append(alarmTypeLabel(this@searchBlob))
     append(' ')
-    append(reminderSubtitle(this@searchBlob, runtime, System.currentTimeMillis()))
+    append(reminderSubtitle(this@searchBlob, runtime, now))
     append(' ')
-    append(timeText(this@searchBlob, runtime, System.currentTimeMillis()))
+    append(timeText(this@searchBlob, runtime, now))
 }
 
 private fun Long.toLocalDate(): LocalDate =
@@ -933,7 +1034,7 @@ private fun timeText(
     now: Long
 ): String = when (alarm.type) {
     AlarmType.COUNTDOWN -> formatDuration(countdownRuntime?.remainingAt(now) ?: alarm.durationSec ?: 0)
-    else -> formatHm(alarm.triggerTime)
+    else -> formatHm(ReminderScheduleResolver.nextTrigger(alarm, now) ?: alarm.triggerTime)
 }
 
 private fun reminderSubtitle(

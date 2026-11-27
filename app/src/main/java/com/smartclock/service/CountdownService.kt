@@ -5,78 +5,74 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import com.smartclock.R
 import com.smartclock.SmartClockApp
-import com.smartclock.util.TimeFormat
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
-/**
- * 倒计时前台服务。基于绝对结束时间戳更新通知，息屏不影响计时（策划方案 4.2）。
- * 结束时间到由 AlarmScheduler.scheduleCountdown 注册的精确闹钟触发提醒。
- */
 @AndroidEntryPoint
 class CountdownService : Service() {
 
-    private var job: Job? = null
-    private val scope = CoroutineScope(Dispatchers.Default)
+    private val handler = Handler(Looper.getMainLooper())
+    private var stopRunnable: Runnable? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val endAt = intent?.getLongExtra(EXTRA_END_AT, 0L) ?: 0L
         if (endAt <= System.currentTimeMillis()) {
-            stopSelf(); return START_NOT_STICKY
+            stopCountdownService()
+            return START_NOT_STICKY
         }
 
-        startForegroundCompat(remainingText(endAt))
-
-        job?.cancel()
-        job = scope.launch {
-            while (System.currentTimeMillis() < endAt) {
-                updateNotification(remainingText(endAt))
-                delay(1000)
-            }
-            stopSelf()
-        }
+        startForegroundCompat(endAt)
+        scheduleStop(endAt)
         return START_STICKY
     }
 
-    private fun remainingText(endAt: Long): String {
-        val remain = ((endAt - System.currentTimeMillis()) / 1000).toInt().coerceAtLeast(0)
-        return "剩余 " + TimeFormat.duration(remain)
+    override fun onDestroy() {
+        stopRunnable?.let(handler::removeCallbacks)
+        stopRunnable = null
+        super.onDestroy()
     }
 
-    private fun buildNotification(text: String) =
+    private fun scheduleStop(endAt: Long) {
+        stopRunnable?.let(handler::removeCallbacks)
+        stopRunnable = Runnable(::stopCountdownService).also { runnable ->
+            handler.postDelayed(runnable, (endAt - System.currentTimeMillis()).coerceAtLeast(0L))
+        }
+    }
+
+    private fun stopCountdownService() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun buildNotification(endAt: Long) =
         NotificationCompat.Builder(this, SmartClockApp.CHANNEL_COUNTDOWN)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("倒计时进行中")
-            .setContentText(text)
+            .setContentText("剩余时间会由系统自动更新")
+            .setWhen(endAt)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
 
-    private fun startForegroundCompat(text: String) {
+    private fun startForegroundCompat(endAt: Long) {
+        val notification = buildNotification(endAt)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIF_ID, buildNotification(text), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(
+                NOTIF_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
         } else {
-            startForeground(NOTIF_ID, buildNotification(text))
+            startForeground(NOTIF_ID, notification)
         }
-    }
-
-    private fun updateNotification(text: String) {
-        val nm = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
-        nm.notify(NOTIF_ID, buildNotification(text))
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        job?.cancel()
     }
 
     companion object {

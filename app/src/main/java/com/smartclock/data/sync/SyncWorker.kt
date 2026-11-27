@@ -22,11 +22,21 @@ class SyncWorker @AssistedInject constructor(
             ?.let { runCatching { SyncTriggerSource.valueOf(it) }.getOrNull() }
             ?: SyncTriggerSource.WORKER
         return try {
-            syncCoordinator.syncNow(triggerSource)?.let { report ->
-                activeAlarmCoordinator.restoreForUser(report.userId)
-                WidgetUpdater.updateAll(applicationContext)
+            val outcome = syncCoordinator.syncNow(triggerSource)
+            outcome?.let {
+                if (outcome.requiresFullRestore) {
+                    activeAlarmCoordinator.restoreAllForUser(outcome.report.userId)
+                } else {
+                    activeAlarmCoordinator.restoreAffectedAlarms(
+                        userId = outcome.report.userId,
+                        alarmIds = outcome.affectedAlarmIds
+                    )
+                }
+                if (outcome.requiresWidgetRefresh) {
+                    WidgetUpdater.updateAll(applicationContext, force = true)
+                }
             }
-            Result.success()
+            if (outcome?.shouldRetry == true) Result.retry() else Result.success()
         } catch (e: Exception) {
             syncCoordinator.recordFailure(triggerSource, e)
             Result.retry()

@@ -4,7 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.smartclock.data.local.CountdownRuntimeStore
+import com.smartclock.data.local.SessionStore
 import com.smartclock.data.repository.AlarmRepository
+import com.smartclock.data.sync.SyncScheduler
 import com.smartclock.domain.model.AlarmType
 import com.smartclock.service.AlarmScheduler
 import dagger.hilt.android.AndroidEntryPoint
@@ -12,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @AndroidEntryPoint
@@ -20,6 +23,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
     @Inject lateinit var repository: AlarmRepository
     @Inject lateinit var scheduler: AlarmScheduler
     @Inject lateinit var countdownRuntimeStore: CountdownRuntimeStore
+    @Inject lateinit var syncScheduler: SyncScheduler
+    @Inject lateinit var sessionStore: SessionStore
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
@@ -30,7 +35,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
     private fun handleToggle(context: Context, intent: Intent) {
         val alarmId = intent.getLongExtra(EXTRA_ALARM_ID, 0L)
         val enabled = intent.getBooleanExtra(EXTRA_ENABLED, false)
-        if (alarmId <= 0L) return
+        if (alarmId == 0L) return
 
         val now = System.currentTimeMillis()
         val previous = lastToggleAt[alarmId]
@@ -38,7 +43,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
         lastToggleAt[alarmId] = now
 
         WidgetDataLoader.setOptimisticEnabled(alarmId, enabled)
-        WidgetUpdater.updateAll(context.applicationContext)
+        WidgetUpdater.updateAll(context.applicationContext, force = true)
 
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
@@ -53,6 +58,9 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         scheduler.stopCountdown()
                         countdownRuntimeStore.clearIfMatches(alarmId)
                     }
+                }
+                if (sessionStore.userIdFlow.first() > 0L) {
+                    syncScheduler.scheduleDebouncedSync()
                 }
             } finally {
                 WidgetDataLoader.clearOptimisticEnabled(alarmId)

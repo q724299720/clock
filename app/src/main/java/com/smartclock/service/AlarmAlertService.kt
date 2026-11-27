@@ -16,6 +16,10 @@ import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.util.Log
+import android.widget.Toast
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.smartclock.R
@@ -24,7 +28,10 @@ import com.smartclock.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -38,7 +45,11 @@ class AlarmAlertService : Service() {
     private var vibrator: Vibrator? = null
     private var currentAlarmId: Long = 0L
     private var currentOriginTriggerAt: Long = 0L
+    private var currentVibrate: Boolean = true
+    private var currentSnoozeMinutes: Int = DEFAULT_SNOOZE_MINUTES
+    private var alertActionInFlight: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -51,16 +62,22 @@ class AlarmAlertService : Service() {
         when (intent?.action ?: ACTION_START) {
             ACTION_START -> handleStart(intent)
             ACTION_DISMISS -> dismissCurrentAlert()
+            ACTION_SILENCE_EXTERNAL -> {
+                val targetAlarmId = intent?.getLongExtra(EXTRA_ALARM_ID, 0L) ?: 0L
+                silenceFromExternal(targetAlarmId)
+            }
             ACTION_SNOOZE -> {
                 val minutes = intent?.getIntExtra(EXTRA_SNOOZE_MINUTES, DEFAULT_SNOOZE_MINUTES)
                     ?: DEFAULT_SNOOZE_MINUTES
-                snoozeCurrentAlert(minutes)
+                snoozeCurrentAlert(minutes, intent?.getLongExtra(EXTRA_DEFER_UNTIL, 0L)?.takeIf { it > 0L })
             }
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        activeAlarmId.compareAndSet(currentAlarmId, 0L)
+        serviceScope.cancel()
         overlay.hide()
         stopAlerting()
         releaseWakeLock()
@@ -77,15 +94,23 @@ class AlarmAlertService : Service() {
         val title = intent?.getStringExtra(EXTRA_TITLE)
             ?.takeIf { it.isNotBlank() }
             ?: DEFAULT_TITLE
+        Log.i(TAG, "Starting alert service alarmId=$alarmId")
 
         if (currentAlarmId != 0L && currentAlarmId != alarmId) {
             clearAlertState(stopService = false)
         }
 
         currentAlarmId = alarmId
+        activeAlarmId.set(alarmId)
         currentOriginTriggerAt = intent?.getLongExtra(EXTRA_ORIGIN_TRIGGER_AT, 0L)
             ?.takeIf { it > 0L }
             ?: System.currentTimeMillis()
+        currentVibrate = intent?.getBooleanExtra(EXTRA_VIBRATE, true) ?: true
+        currentSnoozeMinutes = intent?.getIntExtra(
+            EXTRA_SNOOZE_MINUTES,
+            DEFAULT_SNOOZE_MINUTES
+        )?.coerceAtLeast(0) ?: DEFAULT_SNOOZE_MINUTES
+        alertActionInFlight = false
 
         acquireWakeLock()
         startForeground(alarmId.toInt(), buildNotification(alarmId, title))
@@ -112,6 +137,7 @@ class AlarmAlertService : Service() {
             }
         }
 
+        if (!currentVibrate) return
         vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
         } else {
@@ -134,43 +160,108 @@ class AlarmAlertService : Service() {
             stopSelf()
             return
         }
+        if (alertActionInFlight) return
+        alertActionInFlight = true
 
-        CoroutineScope(Dispatchers.IO).launch {
-            actionLogger.recordDismiss(alarmId)
-            WidgetUpdater.updateAll(applicationContext)
+        // Silence immediately so user sees zero latency, then finish logging before stopping service.
+        silenceUiAndFeedback(alarmId)
+        serviceScope.launch {
+            try {
+                actionLogger.recordDismiss(alarmId)
+                WidgetUpdater.updateAll(applicationContext)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.w(TAG, "Failed to record dismiss for alarmId=$alarmId", error)
+            } finally {
+                withContext(Dispatchers.Main) {
+                    if (currentAlarmId == alarmId) {
+                        clearAlertState(stopService = true)
+                    }
+                }
+            }
         }
-        clearAlertState()
     }
 
-    private fun snoozeCurrentAlert(minutes: Int) {
+    private fun silenceFromExternal(targetAlarmId: Long) {
         val alarmId = currentAlarmId
         if (alarmId == 0L) {
+            if (targetAlarmId != 0L) {
+                dismissNotification(targetAlarmId)
+                sendAlertStoppedBroadcast(targetAlarmId)
+            }
             stopSelf()
             return
         }
-
-        CoroutineScope(Dispatchers.IO).launch {
-            scheduler.scheduleSnooze(
-                alarmId = alarmId,
-                originTriggerAt = currentOriginTriggerAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                minutes = minutes
-            )
-            actionLogger.recordSnooze(alarmId)
-            WidgetUpdater.updateAll(applicationContext)
+        if (targetAlarmId != 0L && targetAlarmId != alarmId) {
+            dismissNotification(targetAlarmId)
+            sendAlertStoppedBroadcast(targetAlarmId)
+            return
         }
-        clearAlertState()
+        clearAlertState(stopService = true)
     }
 
-    private fun clearAlertState(stopService: Boolean = true) {
+    private fun snoozeCurrentAlert(minutes: Int, deferUntil: Long? = null) {
         val alarmId = currentAlarmId
+        if (alarmId == 0L || (minutes <= 0 && deferUntil == null) || alertActionInFlight) {
+            if (alarmId == 0L) stopSelf()
+            return
+        }
+        alertActionInFlight = true
+
+        serviceScope.launch {
+            val occurrence = try {
+                scheduler.scheduleSnooze(
+                    alarmId = alarmId,
+                    originTriggerAt = currentOriginTriggerAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    minutes = minutes,
+                    deferUntil = deferUntil
+                )
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Log.e(TAG, "Unable to schedule reminder", error)
+                null
+            }
+            if (occurrence == null) {
+                withContext(Dispatchers.Main) {
+                    alertActionInFlight = false
+                    Toast.makeText(
+                        applicationContext,
+                        "未能安排稍后提醒，可能已达次数或时长上限，请重试或关闭本次提醒。",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                return@launch
+            }
+            actionLogger.recordSnooze(alarmId)
+            WidgetUpdater.updateAll(applicationContext)
+            withContext(Dispatchers.Main) {
+                if (currentAlarmId == alarmId) {
+                    clearAlertState(stopService = true)
+                }
+            }
+        }
+    }
+
+    private fun silenceUiAndFeedback(alarmId: Long) {
         overlay.hide()
         stopAlerting()
         if (alarmId != 0L) {
             dismissNotification(alarmId)
             sendAlertStoppedBroadcast(alarmId)
         }
+    }
+
+    private fun clearAlertState(stopService: Boolean = true) {
+        val alarmId = currentAlarmId
+        silenceUiAndFeedback(alarmId)
+        activeAlarmId.compareAndSet(alarmId, 0L)
         currentAlarmId = 0L
         currentOriginTriggerAt = 0L
+        currentVibrate = true
+        currentSnoozeMinutes = DEFAULT_SNOOZE_MINUTES
+        alertActionInFlight = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         releaseWakeLock()
         if (stopService) stopSelf()
@@ -203,7 +294,7 @@ class AlarmAlertService : Service() {
 
     private fun buildNotification(alarmId: Long, title: String): Notification {
         val contentIntent = buildAlarmScreenPendingIntent(alarmId, title)
-        return NotificationCompat.Builder(this, SmartClockApp.CHANNEL_ALARM)
+        val builder = NotificationCompat.Builder(this, SmartClockApp.CHANNEL_ALARM)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText("\u95f9\u949f\u65f6\u95f4\u5230")
@@ -223,16 +314,18 @@ class AlarmAlertService : Service() {
                     requestCode = alarmId.toInt() + 10
                 )
             )
-            .addAction(
+        if (currentSnoozeMinutes > 0) {
+            builder.addAction(
                 android.R.drawable.ic_popup_reminder,
-                "\u7a0d\u540e 5 \u5206\u949f",
+                "\u7a0d\u540e $currentSnoozeMinutes \u5206\u949f",
                 buildServiceActionPendingIntent(
                     action = ACTION_SNOOZE,
                     requestCode = alarmId.toInt() + 20,
-                    minutes = DEFAULT_SNOOZE_MINUTES
+                    minutes = currentSnoozeMinutes
                 )
             )
-            .build()
+        }
+        return builder.build()
     }
 
     private fun buildBootstrapNotification(): Notification =
@@ -254,6 +347,7 @@ class AlarmAlertService : Service() {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(EXTRA_ALARM_ID, alarmId)
             putExtra(EXTRA_TITLE, title)
+            putExtra(EXTRA_SNOOZE_MINUTES, currentSnoozeMinutes)
         }
         return PendingIntent.getActivity(
             this,
@@ -284,7 +378,7 @@ class AlarmAlertService : Service() {
 
     private fun launchAlarmScreen(alarmId: Long, title: String) {
         val pendingIntent = buildAlarmScreenPendingIntent(alarmId, title)
-        val sent = runCatching {
+        val launchAttempt = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 val options = ActivityOptions.makeBasic().apply {
                     setPendingIntentBackgroundActivityStartMode(
@@ -295,10 +389,15 @@ class AlarmAlertService : Service() {
             } else {
                 pendingIntent.send()
             }
-        }.isSuccess
+        }
+        launchAttempt.exceptionOrNull()?.let {
+            Log.w(TAG, "Full-screen PendingIntent failed for alarmId=$alarmId", it)
+        }
+        val sent = launchAttempt.isSuccess
+        Log.i(TAG, "Full-screen PendingIntent sent=$sent alarmId=$alarmId")
 
         if (!sent) {
-            runCatching {
+            val directLaunch = runCatching {
                 startActivity(
                     Intent(this, FullScreenAlarmActivity::class.java).apply {
                         flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -306,8 +405,12 @@ class AlarmAlertService : Service() {
                             Intent.FLAG_ACTIVITY_SINGLE_TOP
                         putExtra(EXTRA_ALARM_ID, alarmId)
                         putExtra(EXTRA_TITLE, title)
+                        putExtra(EXTRA_SNOOZE_MINUTES, currentSnoozeMinutes)
                     }
                 )
+            }
+            directLaunch.exceptionOrNull()?.let {
+                Log.w(TAG, "Direct full-screen launch failed for alarmId=$alarmId", it)
             }
         }
     }
@@ -324,6 +427,7 @@ class AlarmAlertService : Service() {
     companion object {
         const val ACTION_START = "com.smartclock.action.ALERT_START"
         const val ACTION_DISMISS = "com.smartclock.action.ALERT_DISMISS"
+        const val ACTION_SILENCE_EXTERNAL = "com.smartclock.action.ALERT_SILENCE_EXTERNAL"
         const val ACTION_SNOOZE = "com.smartclock.action.ALERT_SNOOZE"
         const val ACTION_ALERT_STOPPED = "com.smartclock.action.ALERT_STOPPED"
 
@@ -331,12 +435,49 @@ class AlarmAlertService : Service() {
         const val EXTRA_TITLE = "alert_title"
         const val EXTRA_ORIGIN_TRIGGER_AT = "alert_origin_trigger_at"
         const val EXTRA_SNOOZE_MINUTES = "alert_snooze_minutes"
+        const val EXTRA_DEFER_UNTIL = "alert_defer_until"
+        const val EXTRA_VIBRATE = "alert_vibrate"
 
         private const val DEFAULT_TITLE = "\u95f9\u949f"
         private const val DEFAULT_SNOOZE_MINUTES = 5
         private const val BOOTSTRAP_NOTIFICATION_ID = 0x53434C4B
+        private const val TAG = "AlarmAlertService"
+        private val activeAlarmId = AtomicLong(0L)
 
-        fun start(context: Context, alarmId: Long, title: String, originTriggerAt: Long) {
+        fun stopIfActive(context: Context, alarmId: Long) {
+            if (alarmId == 0L) return
+            val appContext = context.applicationContext
+            val notificationManager =
+                appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            notificationManager?.cancel(alarmId.toInt())
+            appContext.sendBroadcast(
+                Intent(ACTION_ALERT_STOPPED).apply {
+                    setPackage(appContext.packageName)
+                    putExtra(EXTRA_ALARM_ID, alarmId)
+                }
+            )
+            if (activeAlarmId.get() == alarmId) {
+                runCatching {
+                    appContext.startService(
+                        Intent(appContext, AlarmAlertService::class.java).apply {
+                            action = ACTION_SILENCE_EXTERNAL
+                            putExtra(EXTRA_ALARM_ID, alarmId)
+                        }
+                    )
+                }.onFailure { error ->
+                    Log.w(TAG, "Unable to stop active alert service for alarmId=$alarmId", error)
+                }
+            }
+        }
+
+        fun start(
+            context: Context,
+            alarmId: Long,
+            title: String,
+            originTriggerAt: Long,
+            vibrate: Boolean,
+            snoozeMinutes: Int
+        ) {
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, AlarmAlertService::class.java).apply {
@@ -344,6 +485,8 @@ class AlarmAlertService : Service() {
                     putExtra(EXTRA_ALARM_ID, alarmId)
                     putExtra(EXTRA_TITLE, title)
                     putExtra(EXTRA_ORIGIN_TRIGGER_AT, originTriggerAt)
+                    putExtra(EXTRA_VIBRATE, vibrate)
+                    putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes.coerceAtLeast(0))
                 }
             )
         }
@@ -357,12 +500,13 @@ class AlarmAlertService : Service() {
             )
         }
 
-        fun snooze(context: Context, alarmId: Long, minutes: Int) {
+        fun snooze(context: Context, alarmId: Long, minutes: Int, deferUntil: Long? = null) {
             context.startService(
                 Intent(context, AlarmAlertService::class.java).apply {
                     action = ACTION_SNOOZE
                     putExtra(EXTRA_ALARM_ID, alarmId)
                     putExtra(EXTRA_SNOOZE_MINUTES, minutes)
+                    deferUntil?.let { putExtra(EXTRA_DEFER_UNTIL, it) }
                 }
             )
         }

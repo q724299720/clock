@@ -48,7 +48,7 @@ CREATE TABLE IF NOT EXISTS alarms (
     status INT NOT NULL DEFAULT 0,
     created_at DATETIME(3) NOT NULL,
     updated_at DATETIME(3) NOT NULL,
-    CONSTRAINT uk_alarms_client_uuid UNIQUE (client_uuid),
+    CONSTRAINT uk_alarms_user_client_uuid UNIQUE (user_id, client_uuid),
     CONSTRAINT fk_alarms_user FOREIGN KEY (user_id) REFERENCES users(id),
     INDEX idx_alarms_user_updated (user_id, updated_at),
     INDEX idx_alarms_user_status (user_id, status)

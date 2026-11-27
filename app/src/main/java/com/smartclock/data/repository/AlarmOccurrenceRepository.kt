@@ -8,6 +8,7 @@ import com.smartclock.domain.model.OccurrenceSource
 import com.smartclock.domain.model.OccurrenceStatus
 import javax.inject.Inject
 import javax.inject.Singleton
+import com.smartclock.util.isTomorrowReminder
 
 @Singleton
 class AlarmOccurrenceRepository @Inject constructor(
@@ -39,9 +40,12 @@ class AlarmOccurrenceRepository @Inject constructor(
         alarmId: Long,
         originTriggerAt: Long,
         minutes: Int,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        deferUntil: Long? = null
     ): AlarmOccurrence? {
-        val normalizedMinutes = minutes.coerceAtLeast(1)
+        if (deferUntil != null && !isTomorrowReminder(deferUntil, now)) return null
+        // A next-day deferral counts as an action, not minutes spent snoozing today.
+        val normalizedMinutes = if (deferUntil != null) 0 else minutes.coerceAtLeast(1)
         val snoozeCount = (dao.maxSnoozeCount(
             alarmId = alarmId,
             originTriggerAt = originTriggerAt,
@@ -64,7 +68,7 @@ class AlarmOccurrenceRepository @Inject constructor(
             updatedAt = now
         )
 
-        val triggerAt = now + normalizedMinutes * 60_000L
+        val triggerAt = deferUntil ?: (now + normalizedMinutes * 60_000L)
         val occurrence = AlarmOccurrence(
             alarmId = alarmId,
             triggerAt = triggerAt,
@@ -104,6 +108,11 @@ class AlarmOccurrenceRepository @Inject constructor(
             pendingStatus = OccurrenceStatus.PENDING.code,
             updatedAt = System.currentTimeMillis()
         )
+    }
+
+    suspend fun remapAlarmReferences(oldAlarmId: Long, newAlarmId: Long): Int {
+        if (oldAlarmId == 0L || newAlarmId <= 0L || oldAlarmId == newAlarmId) return 0
+        return dao.remapAlarmId(oldAlarmId, newAlarmId, System.currentTimeMillis())
     }
 
     suspend fun expireStaleSnoozes(now: Long = System.currentTimeMillis()): List<AlarmOccurrence> {

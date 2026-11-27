@@ -15,6 +15,7 @@ import com.smartclock.data.sync.SyncScheduler
 import com.smartclock.data.sync.SyncStateStore
 import com.smartclock.data.sync.SyncTriggerSource
 import com.smartclock.service.ActiveAlarmCoordinator
+import com.smartclock.wear.bridge.HuaweiWearBridgeGateway
 import com.smartclock.widget.WidgetUpdater
 import dagger.hilt.android.HiltAndroidApp
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,7 @@ class SmartClockApp : Application(), Configuration.Provider {
     @Inject lateinit var alarmRepository: AlarmRepository
     @Inject lateinit var alarmLogRepository: AlarmLogRepository
     @Inject lateinit var syncStateStore: SyncStateStore
+    @Inject lateinit var wearBridgeGateway: HuaweiWearBridgeGateway
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -43,6 +45,7 @@ class SmartClockApp : Application(), Configuration.Provider {
         createNotificationChannels()
         cleanupDeletedAlarms()
         initializeSyncAndRestore()
+        wearBridgeGateway.start()
     }
 
     override val workManagerConfiguration: Configuration

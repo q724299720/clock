@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.smartclock.MainActivity
 import com.smartclock.R
@@ -16,6 +17,7 @@ import com.smartclock.domain.model.AlertPolicy
 import com.smartclock.domain.model.AlarmType
 import com.smartclock.domain.model.OccurrenceSource
 import com.smartclock.domain.model.OccurrenceStatus
+import com.smartclock.domain.model.allowsOccurrence
 import com.smartclock.util.ReminderScheduleResolver
 import com.smartclock.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
@@ -51,13 +53,31 @@ class AlarmReceiver : BroadcastReceiver() {
 
     private suspend fun handleFire(context: Context, intent: Intent) {
         val alarmId = intent.getLongExtra(EXTRA_ALARM_ID, 0L)
-        if (alarmId == 0L) return
+        if (alarmId == 0L) {
+            Log.w(TAG, "Ignoring fire without alarm id")
+            return
+        }
 
         val occurrenceId = intent.getLongExtra(EXTRA_OCCURRENCE_ID, 0L)
         val firedTriggerAt = intent.getLongExtra(EXTRA_TRIGGER_AT, 0L)
         val source = OccurrenceSource.fromCode(intent.getIntExtra(EXTRA_OCCURRENCE_SOURCE, 0))
         val originTriggerAt = intent.getLongExtra(EXTRA_ORIGIN_TRIGGER_AT, 0L)
         val occurrence = occurrenceRepository.get(occurrenceId)
+        var alarm = repository.getById(alarmId)
+        if (alarm == null) {
+            Log.w(TAG, "Ignoring fire for missing alarmId=$alarmId")
+            return
+        }
+        if (!alarm.allowsOccurrence(occurrence)) {
+            Log.i(TAG, "Ignoring fire for disabled alarmId=$alarmId")
+            if (occurrence?.status == OccurrenceStatus.PENDING) {
+                occurrenceRepository.markCanceled(occurrence.id)
+                scheduler.cancelOccurrence(alarmId, occurrence)
+            } else {
+                scheduler.cancelScheduled(alarmId)
+            }
+            return
+        }
         if (occurrenceId > 0L) {
             if (occurrence == null || occurrence.status != OccurrenceStatus.PENDING) return
             if (
@@ -72,7 +92,6 @@ class AlarmReceiver : BroadcastReceiver() {
             occurrenceRepository.markConsumed(occurrence.id)
         }
 
-        var alarm = repository.getById(alarmId) ?: return
         val title = alarm.title.takeIf { it.isNotBlank() } ?: DEFAULT_TITLE
         val effectiveFiredAt = occurrence?.originTriggerAt
             ?: originTriggerAt.takeIf { it > 0L }
@@ -87,20 +106,25 @@ class AlarmReceiver : BroadcastReceiver() {
 
         when (alarm.alertPolicy) {
             AlertPolicy.WAKE_ALARM -> {
-                showWakeNotification(context, alarmId, title)
+                Log.i(TAG, "Starting wake alert alarmId=$alarmId")
+                showWakeNotification(context, alarmId, title, alarm.snoozeMinutes)
                 AlarmAlertService.start(
                     context = context,
                     alarmId = alarmId,
                     title = title,
-                    originTriggerAt = effectiveFiredAt
+                    originTriggerAt = effectiveFiredAt,
+                    vibrate = alarm.vibrate,
+                    snoozeMinutes = alarm.snoozeMinutes
                 )
             }
             AlertPolicy.QUIET_REMINDER -> {
+                Log.i(TAG, "Posting quiet reminder alarmId=$alarmId")
                 showHeadsUpNotification(
                     context = context,
                     alarmId = alarmId,
                     title = title,
-                    originTriggerAt = effectiveFiredAt
+                    originTriggerAt = effectiveFiredAt,
+                    snoozeMinutes = alarm.snoozeMinutes
                 )
             }
         }
@@ -110,6 +134,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 AlarmType.ONCE -> repository.setEnabled(alarm.id, false)
                 AlarmType.COUNTDOWN -> {
                     repository.setEnabled(alarm.id, false)
+                    scheduler.stopCountdown()
                     countdownStore.clearIfMatches(alarm.id)
                 }
                 else -> scheduler.schedule(alarm)
@@ -131,19 +156,20 @@ class AlarmReceiver : BroadcastReceiver() {
         val originTriggerAt = intent.getLongExtra(EXTRA_ORIGIN_TRIGGER_AT, 0L)
         val minutes = intent.getIntExtra(EXTRA_SNOOZE_MINUTES, DEFAULT_SNOOZE_MINUTES)
         if (alarmId == 0L || originTriggerAt <= 0L) return
-        scheduler.scheduleSnooze(alarmId, originTriggerAt, minutes)
+        if (scheduler.scheduleSnooze(alarmId, originTriggerAt, minutes) == null) return
         actionLogger.recordSnooze(alarmId)
         dismissNotification(context, alarmId)
         WidgetUpdater.updateAll(context.applicationContext)
     }
 
-    private fun showWakeNotification(context: Context, alarmId: Long, title: String) {
+    private fun showWakeNotification(context: Context, alarmId: Long, title: String, snoozeMinutes: Int) {
         val screenIntent = Intent(context, FullScreenAlarmActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(AlarmAlertService.EXTRA_ALARM_ID, alarmId)
             putExtra(AlarmAlertService.EXTRA_TITLE, title)
+            putExtra(AlarmAlertService.EXTRA_SNOOZE_MINUTES, snoozeMinutes)
         }
         val screenPendingIntent = PendingIntent.getActivity(
             context,
@@ -172,7 +198,8 @@ class AlarmReceiver : BroadcastReceiver() {
         context: Context,
         alarmId: Long,
         title: String,
-        originTriggerAt: Long
+        originTriggerAt: Long,
+        snoozeMinutes: Int
     ) {
         val contentIntent = PendingIntent.getActivity(
             context,
@@ -187,15 +214,6 @@ class AlarmReceiver : BroadcastReceiver() {
             alarmId = alarmId,
             originTriggerAt = originTriggerAt
         )
-        val snoozeIntent = buildActionPendingIntent(
-            context = context,
-            action = ACTION_SNOOZE_NOTIFICATION,
-            requestCode = alarmId.toInt() + 20,
-            alarmId = alarmId,
-            originTriggerAt = originTriggerAt,
-            minutes = DEFAULT_SNOOZE_MINUTES
-        )
-
         val notification = NotificationCompat.Builder(context, SmartClockApp.CHANNEL_REMINDER)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
@@ -206,10 +224,23 @@ class AlarmReceiver : BroadcastReceiver() {
             .setContentIntent(contentIntent)
             .setAutoCancel(false)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "关闭", dismissIntent)
-            .addAction(android.R.drawable.ic_popup_reminder, "稍后 5 分钟", snoozeIntent)
-            .build()
+        if (snoozeMinutes > 0) {
+            val snoozeIntent = buildActionPendingIntent(
+                context = context,
+                action = ACTION_SNOOZE_NOTIFICATION,
+                requestCode = alarmId.toInt() + 20,
+                alarmId = alarmId,
+                originTriggerAt = originTriggerAt,
+                minutes = snoozeMinutes
+            )
+            notification.addAction(
+                android.R.drawable.ic_popup_reminder,
+                "稍后 $snoozeMinutes 分钟",
+                snoozeIntent
+            )
+        }
 
-        notificationManager(context).notify(alarmId.toInt(), notification)
+        notificationManager(context).notify(alarmId.toInt(), notification.build())
     }
 
     private fun buildActionPendingIntent(
@@ -255,5 +286,6 @@ class AlarmReceiver : BroadcastReceiver() {
 
         private const val DEFAULT_TITLE = "闹钟"
         private const val DEFAULT_SNOOZE_MINUTES = 5
+        private const val TAG = "AlarmReceiver"
     }
 }

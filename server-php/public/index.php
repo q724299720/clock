@@ -24,11 +24,22 @@ if (PHP_SAPI === 'cli-server') {
     }
 }
 
-if ($request->path === '/actuator/health') {
-    JsonResponse::send(['status' => 'UP']);
+if ($request->path === '/actuator/health' || $request->path === '/watch-health') {
+    JsonResponse::send([
+        'status' => 'UP',
+        'path' => $request->path,
+        'scheme' => $request->headers['x-forwarded-proto'] ?? (
+            (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http'
+        ),
+    ]);
 }
 
-if ($request->method === 'GET' && !str_starts_with($request->path, '/api/') && $request->path !== '/actuator/health') {
+if (
+    $request->method === 'GET' &&
+    !str_starts_with($request->path, '/api/') &&
+    $request->path !== '/actuator/health' &&
+    $request->path !== '/watch-health'
+) {
     $indexFile = __DIR__ . '/index.html';
     if (is_file($indexFile)) {
         header('Content-Type: text/html; charset=utf-8');
@@ -71,15 +82,31 @@ try {
     $router->add('GET', '/api/v1/sync/alarms/pull', static fn (Request $req, $ctx) => $syncService->pullAlarms($ctx->userId, $req->query['since'] ?? null), 'USER');
     $router->add('POST', '/api/v1/sync/alarm-logs/batch', static fn (Request $req, $ctx) => $syncService->uploadLogs($ctx->userId, $req->json()), 'USER');
 
-    $router->add('GET', '/api/v1/admin/users', static fn (Request $req) => $adminService->listUsers($req->query['q'] ?? null, (int) ($req->query['limit'] ?? 100)), 'ADMIN');
+    $router->add('GET', '/api/v1/admin/users', static fn (Request $req) => $adminService->listUsers(
+        $req->query['q'] ?? null,
+        (int) ($req->query['page'] ?? 1),
+        (int) ($req->query['pageSize'] ?? ($req->query['limit'] ?? 20))
+    ), 'ADMIN');
     $router->add('GET', '/api/v1/admin/users/{id}', static fn (Request $req, $ctx, string $id) => $adminService->getUser((int) $id), 'ADMIN');
     $router->add('PATCH', '/api/v1/admin/users/{id}/status', static fn (Request $req, $ctx, string $id) => $adminService->updateUserStatus($ctx->userId, (int) $id, $req->json(), $req->clientIp), 'ADMIN');
-    $router->add('GET', '/api/v1/admin/alarms', static fn (Request $req) => $adminService->listAlarms(isset($req->query['userId']) ? (int) $req->query['userId'] : null, $req->query['q'] ?? null, (int) ($req->query['limit'] ?? 100)), 'ADMIN');
+    $router->add('GET', '/api/v1/admin/alarms', static fn (Request $req) => $adminService->listAlarms(
+        isset($req->query['userId']) && $req->query['userId'] !== '' ? (int) $req->query['userId'] : null,
+        $req->query['q'] ?? null,
+        (int) ($req->query['page'] ?? 1),
+        (int) ($req->query['pageSize'] ?? ($req->query['limit'] ?? 20))
+    ), 'ADMIN');
     $router->add('GET', '/api/v1/admin/alarms/{id}', static fn (Request $req, $ctx, string $id) => $adminService->getAlarm((int) $id), 'ADMIN');
     $router->add('PATCH', '/api/v1/admin/alarms/{id}', static fn (Request $req, $ctx, string $id) => $adminService->updateAlarm($ctx->userId, (int) $id, $req->json(), $req->clientIp), 'ADMIN');
     $router->add('DELETE', '/api/v1/admin/alarms/{id}', static fn (Request $req, $ctx, string $id) => $adminService->softDeleteAlarm($ctx->userId, (int) $id, $req->clientIp), 'ADMIN');
-    $router->add('GET', '/api/v1/admin/alarm-logs', static fn (Request $req) => $adminService->listAlarmLogs(isset($req->query['userId']) ? (int) $req->query['userId'] : null, (int) ($req->query['limit'] ?? 100)), 'ADMIN');
-    $router->add('GET', '/api/v1/admin/audit-logs', static fn (Request $req) => $adminService->listAuditLogs((int) ($req->query['limit'] ?? 100)), 'ADMIN');
+    $router->add('GET', '/api/v1/admin/alarm-logs', static fn (Request $req) => $adminService->listAlarmLogs(
+        isset($req->query['userId']) && $req->query['userId'] !== '' ? (int) $req->query['userId'] : null,
+        (int) ($req->query['page'] ?? 1),
+        (int) ($req->query['pageSize'] ?? ($req->query['limit'] ?? 20))
+    ), 'ADMIN');
+    $router->add('GET', '/api/v1/admin/audit-logs', static fn (Request $req) => $adminService->listAuditLogs(
+        (int) ($req->query['page'] ?? 1),
+        (int) ($req->query['pageSize'] ?? ($req->query['limit'] ?? 20))
+    ), 'ADMIN');
 
     $result = $router->dispatch($request, $authResolver);
     JsonResponse::send($result);

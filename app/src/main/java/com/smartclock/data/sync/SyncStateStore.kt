@@ -99,4 +99,18 @@ class SyncStateStore @Inject constructor(
             prefs[keyLastFullRestoreAt] = at
         }
     }
+
+    suspend fun lastPullCursor(userId: Long): Long? {
+        if (userId <= 0L) return null
+        return context.syncStateDataStore.data.first()[pullCursorKey(userId)]
+    }
+
+    suspend fun setLastPullCursor(userId: Long, cursorMillis: Long) {
+        if (userId <= 0L || cursorMillis <= 0L) return
+        context.syncStateDataStore.edit { prefs ->
+            prefs[pullCursorKey(userId)] = cursorMillis
+        }
+    }
+
+    private fun pullCursorKey(userId: Long) = longPreferencesKey("pull_cursor_user_$userId")
 }

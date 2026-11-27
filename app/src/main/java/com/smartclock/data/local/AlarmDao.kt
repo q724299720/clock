@@ -34,6 +34,9 @@ interface AlarmDao {
     @Query("SELECT COUNT(*) FROM alarms WHERE userId = :userId AND syncStatus = 2")
     suspend fun countPendingDeletes(userId: Long): Int
 
+    @Query("SELECT COUNT(*) FROM alarms WHERE userId = :userId AND syncStatus != 0")
+    fun observePendingChangeCount(userId: Long): Flow<Int>
+
     @Query("UPDATE alarms SET userId = :userId, syncStatus = 1 WHERE userId = 0 AND status = 0")
     suspend fun claimLocalAlarms(userId: Long): Int
 

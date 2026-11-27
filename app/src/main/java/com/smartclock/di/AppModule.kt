@@ -9,7 +9,11 @@ import com.smartclock.data.local.AlarmLogDao
 import com.smartclock.data.local.DeletedAlarmDao
 import com.smartclock.data.local.DatabaseBackupUtil
 import com.smartclock.data.local.DatabaseMigrations
+import com.smartclock.data.local.RoomTransactionRunner
 import com.smartclock.data.local.SessionStore
+import com.smartclock.data.local.TransactionRunner
+import com.smartclock.service.AndroidPhoneAlertController
+import com.smartclock.service.PhoneAlertController
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -51,4 +55,14 @@ object AppModule {
     @Singleton
     fun provideSessionStore(@ApplicationContext context: Context): SessionStore =
         SessionStore(context)
+
+    @Provides
+    @Singleton
+    fun provideTransactionRunner(db: AppDatabase): TransactionRunner =
+        RoomTransactionRunner(db)
+
+    @Provides
+    @Singleton
+    fun providePhoneAlertController(@ApplicationContext context: Context): PhoneAlertController =
+        AndroidPhoneAlertController(context)
 }

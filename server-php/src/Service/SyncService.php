@@ -17,6 +17,7 @@ final class SyncService
 
     public function bootstrap(array $user): array
     {
+        $serverTime = Time::now();
         $stmt = $this->pdo->prepare(
             'SELECT * FROM alarms WHERE user_id = :user_id ORDER BY updated_at ASC'
         );
@@ -32,7 +33,7 @@ final class SyncService
                 'status' => (int) $user['status'],
             ],
             'alarms' => array_map(fn (array $row) => $this->mapAlarm($row), $stmt->fetchAll()),
-            'serverTime' => Time::toIso(Time::now()),
+            'serverTime' => Time::toIso($serverTime),
         ];
     }
 
@@ -89,6 +90,7 @@ final class SyncService
 
     public function pullAlarms(int $userId, ?string $since): array
     {
+        $serverTime = Time::now();
         if ($since === null || $since === '') {
             $stmt = $this->pdo->prepare(
                 'SELECT * FROM alarms WHERE user_id = :user_id ORDER BY updated_at ASC'
@@ -96,7 +98,7 @@ final class SyncService
             $stmt->execute([':user_id' => $userId]);
         } else {
             $stmt = $this->pdo->prepare(
-                'SELECT * FROM alarms WHERE user_id = :user_id AND updated_at > :since ORDER BY updated_at ASC'
+                'SELECT * FROM alarms WHERE user_id = :user_id AND updated_at >= :since ORDER BY updated_at ASC'
             );
             $stmt->execute([
                 ':user_id' => $userId,
@@ -106,7 +108,7 @@ final class SyncService
 
         return [
             'alarms' => array_map(fn (array $row) => $this->mapAlarm($row), $stmt->fetchAll()),
-            'serverTime' => Time::toIso(Time::now()),
+            'serverTime' => Time::toIso($serverTime),
         ];
     }
 
@@ -253,13 +255,27 @@ final class SyncService
         }
 
         $existingStmt = $this->pdo->prepare(
-            'SELECT id, created_at FROM alarms WHERE user_id = :user_id AND client_uuid = :client_uuid LIMIT 1'
+            'SELECT id, created_at, updated_at FROM alarms WHERE user_id = :user_id AND client_uuid = :client_uuid LIMIT 1'
         );
         $existingStmt->execute([
             ':user_id' => $userId,
             ':client_uuid' => $clientUuid,
         ]);
         $existing = $existingStmt->fetch();
+
+        if ($existing) {
+            $incomingUpdatedAt = Time::toDb(
+                Time::parseIso(isset($dto['updatedAt']) ? (string) $dto['updatedAt'] : null)
+            );
+            $existingUpdatedAt = Time::toDb(Time::parseDb($existing['updated_at'] ?? null));
+            if (
+                $incomingUpdatedAt !== null &&
+                $existingUpdatedAt !== null &&
+                $incomingUpdatedAt < $existingUpdatedAt
+            ) {
+                return $this->mapAlarm($this->getAlarmById((int) $existing['id']));
+            }
+        }
 
         $now = Time::now();
         $createdAt = Time::parseIso(isset($dto['createdAt']) ? (string) $dto['createdAt'] : null) ?? $now;
@@ -357,7 +373,10 @@ final class SyncService
               template_id = :template_id, status = :status, updated_at = :updated_at
              WHERE id = :id AND user_id = :user_id'
         );
-        $stmt->execute($fields + [':id' => (int) $existing['id']]);
+        // client_uuid and created_at are immutable and only belong to the INSERT statement.
+        $updateFields = $fields;
+        unset($updateFields[':client_uuid'], $updateFields[':created_at']);
+        $stmt->execute($updateFields + [':id' => (int) $existing['id']]);
 
         return $this->mapAlarm($this->getAlarmById((int) $existing['id']));
     }
@@ -377,7 +396,7 @@ final class SyncService
             return mb_substr($normalized, 0, $maxLength, 'UTF-8');
         }
 
-        if (preg_match_all('/./us', $normalized, $matches) === 1) {
+        if (preg_match_all('/./us', $normalized, $matches) !== false) {
             return implode('', array_slice($matches[0], 0, $maxLength));
         }
 

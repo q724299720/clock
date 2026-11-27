@@ -3,6 +3,7 @@ pluginManagement {
         id("com.android.application") version "8.5.0"
         id("org.jetbrains.kotlin.android") version "1.9.24"
         id("org.jetbrains.kotlin.jvm") version "1.9.24"
+        id("org.jetbrains.kotlin.plugin.serialization") version "1.9.24"
         id("org.jetbrains.kotlin.plugin.spring") version "1.9.24"
         id("com.google.dagger.hilt.android") version "2.51.1"
         id("com.google.devtools.ksp") version "1.9.24-1.0.20"
@@ -18,6 +19,8 @@ pluginManagement {
                     useModule("org.jetbrains.kotlin.android:org.jetbrains.kotlin.android.gradle.plugin:1.9.24")
                 "org.jetbrains.kotlin.jvm" ->
                     useModule("org.jetbrains.kotlin.jvm:org.jetbrains.kotlin.jvm.gradle.plugin:1.9.24")
+                "org.jetbrains.kotlin.plugin.serialization" ->
+                    useModule("org.jetbrains.kotlin.plugin.serialization:org.jetbrains.kotlin.plugin.serialization.gradle.plugin:1.9.24")
                 "org.jetbrains.kotlin.plugin.spring" ->
                     useModule("org.jetbrains.kotlin.plugin.spring:org.jetbrains.kotlin.plugin.spring.gradle.plugin:1.9.24")
                 "com.google.dagger.hilt.android" ->
@@ -41,15 +44,17 @@ pluginManagement {
             }
         }
         mavenCentral()
+        maven(url = "https://developer.huawei.com/repo/")
         gradlePluginPortal()
     }
 }
+
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
         mavenCentral()
-        // 农历库 cn.6tail:lunar 在 mavenCentral 提供
+        maven(url = "https://developer.huawei.com/repo/")
     }
 }
 
