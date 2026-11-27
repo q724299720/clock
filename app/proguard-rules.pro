@@ -1,20 +1,55 @@
-# MySQL Connector / JDBC 大量反射，需保留
--keep class com.mysql.** { *; }
--keep class com.google.protobuf.** { *; }
--dontwarn com.mysql.**
--dontwarn java.sql.**
--dontwarn javax.**
--dontwarn org.slf4j.**
+# Keep generic signatures & annotations for Gson, Hilt, Room, and Kotlin Serialization
+-keepattributes Signature
+-keepattributes *Annotation*
+-keepattributes InnerClasses,EnclosingMethod
 
-# HikariCP
--keep class com.zaxxer.hikari.** { *; }
--dontwarn com.zaxxer.hikari.**
+# Jetpack Lifecycle 2.8.x reflects into Compose UI 1.6.x AndroidCompositionLocals_androidKt.getLocalLifecycleOwner()
+-keep class androidx.compose.ui.platform.AndroidCompositionLocals_androidKt {
+    public static androidx.compose.runtime.ProvidableCompositionLocal getLocalLifecycleOwner();
+}
 
-# Room 实体
+# Gson & Remote API DTOs
+-keep class com.smartclock.data.remote.dto.** { *; }
+-keep class com.google.gson.reflect.TypeToken { *; }
+-keep class * extends com.google.gson.reflect.TypeToken
+
+# Kotlinx Serialization (Wear RPC DTOs)
+-keepattributes RuntimeVisibleAnnotations,AnnotationDefault
+-keepclassmembers class com.smartclock.wear.dto.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.smartclock.wear.dto.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.smartclock.wear.dto.**$$serializer { *; }
+-keep class com.smartclock.wear.dto.** { *; }
+
+# Enums serialized/deserialized by name (DataStore, WorkManager, Navigation)
+-keepclassmembers enum com.smartclock.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# Room entities & database classes
 -keep class com.smartclock.data.local.** { *; }
 
-# jBCrypt
--keep class org.mindrot.jbcrypt.** { *; }
+# DataStore Protobuf
+-keep class com.google.protobuf.** { *; }
 
-# 农历库
+# Huawei Wear Engine & HMS tasks
+-keep class com.huawei.wearengine.** { *; }
+-keep class com.huawei.hmf.** { *; }
+-keep class com.huawei.hms.** { *; }
+-dontwarn com.huawei.wearengine.**
+-dontwarn com.huawei.hmf.**
+-dontwarn com.huawei.hms.**
+
+# Chinese Lunar & Holiday library
 -keep class com.nlf.calendar.** { *; }
+
+# OkHttp3 optional platform providers
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
