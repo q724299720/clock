@@ -131,6 +131,7 @@ fun AlarmEditScreen(
     type: AlarmType,
     templateId: String? = null,
     saveMode: AlarmSaveMode = AlarmSaveMode.NORMAL,
+    initialDateMillis: Long? = null,
     onDone: () -> Unit,
     vm: AlarmViewModel = hiltViewModel()
 ) {
@@ -178,30 +179,34 @@ fun AlarmEditScreen(
         }
     }
 
-    LaunchedEffect(alarmId, type, templateId) {
+    LaunchedEffect(alarmId, type, templateId, initialDateMillis) {
         vm.resetSaveState()
         loaded = false
         loadError = null
         if (alarmId == 0L) {
             val now = System.currentTimeMillis()
+            val todayStart = startOfDay(now)
+            val prefilledDateStart = initialDateMillis?.let(::startOfDay)
+            val usePrefilledOtherDay = prefilledDateStart != null && prefilledDateStart != todayStart
             val calendar = Calendar.getInstance().apply {
                 timeInMillis = now
                 add(Calendar.MINUTE, 10)
             }
+            val effectiveDateMillis = prefilledDateStart ?: startOfDay(calendar.timeInMillis)
             originalAlarm = null
             sourceType = type
             selectedTemplateId = templateId
             title = ""
             note = ""
             label = null
-            hour = calendar.get(Calendar.HOUR_OF_DAY)
-            minute = calendar.get(Calendar.MINUTE)
+            hour = if (usePrefilledOtherDay) 9 else calendar.get(Calendar.HOUR_OF_DAY)
+            minute = if (usePrefilledOtherDay) 0 else calendar.get(Calendar.MINUTE)
             repeatMode = defaultRepeatMode(type)
-            weekBits = defaultWeekdayBits(calendar.timeInMillis)
+            weekBits = defaultWeekdayBits(effectiveDateMillis)
             durationHours = 0
             durationMinutes = 5
             durationSeconds = 0
-            triggerDate = startOfDay(calendar.timeInMillis)
+            triggerDate = effectiveDateMillis
             lunar = false
             vibrate = true
             scheduleMode = ScheduleMode.NORMAL

@@ -2,35 +2,37 @@ package com.smartclock.ui.home.calendar
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -41,12 +43,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.smartclock.domain.model.Alarm
-import com.smartclock.domain.model.AlarmType
 import com.smartclock.ui.alarm.AlarmViewModel
+import com.smartclock.ui.component.BrandAction
 import com.smartclock.ui.component.EmptyState
 import com.smartclock.ui.component.PageHero
 import com.smartclock.ui.component.TimelyBrandBar
@@ -67,20 +70,38 @@ private enum class CalendarViewMode(val label: String) {
     DAY("日")
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private val HolidayRestColor = Color(0xFF1B9E5A)
+private val HolidayWorkColor = Color(0xFFD9534F)
+
 @Composable
 fun ReminderCalendarScreen(
+    selectedDate: LocalDate = LocalDate.now(),
+    onSelectDate: (LocalDate) -> Unit = {},
     onEdit: (Long) -> Unit,
     modifier: Modifier = Modifier,
     vm: AlarmViewModel = hiltViewModel()
 ) {
     val alarms by vm.alarms.collectAsStateWithLifecycle()
-    var selectedDate by remember { mutableStateOf(LocalDate.now()) }
-    var currentMonth by remember { mutableStateOf(YearMonth.now()) }
+    val today = remember { LocalDate.now() }
+    var currentMonth by remember { mutableStateOf(YearMonth.from(selectedDate)) }
     var viewMode by remember { mutableStateOf(CalendarViewMode.MONTH) }
 
+    LaunchedEffect(selectedDate) {
+        val selectedMonth = YearMonth.from(selectedDate)
+        if (viewMode == CalendarViewMode.MONTH && currentMonth != selectedMonth) {
+            currentMonth = selectedMonth
+        }
+    }
+
+    val jumpToToday = {
+        val nowDate = LocalDate.now()
+        onSelectDate(nowDate)
+        currentMonth = YearMonth.from(nowDate)
+    }
+    val isViewingToday = selectedDate == today && currentMonth == YearMonth.from(today)
+
     val zone = ZoneId.systemDefault()
-    val range = remember(viewMode, selectedDate, currentMonth, zone) {
+    val range = remember(viewMode, selectedDate, currentMonth) {
         when (viewMode) {
             CalendarViewMode.MONTH -> {
                 val start = currentMonth.atDay(1)
@@ -96,6 +117,7 @@ fun ReminderCalendarScreen(
             CalendarViewMode.DAY -> selectedDate to selectedDate.plusDays(1)
         }
     }
+
     val occurrences by produceState(
         initialValue = emptyList<CalendarOccurrence>(),
         alarms,
@@ -109,6 +131,26 @@ fun ReminderCalendarScreen(
             )
         }
     }
+
+    val dayMetaByDate by produceState(
+        initialValue = emptyMap<LocalDate, CalendarDayMeta>(),
+        range
+    ) {
+        value = withContext(Dispatchers.Default) {
+            buildMap {
+                var cursor = range.first
+                while (cursor.isBefore(range.second)) {
+                    put(cursor, CalendarLunarHelper.metaFor(cursor))
+                    cursor = cursor.plusDays(1)
+                }
+            }
+        }
+    }
+
+    val selectedDayMeta = remember(selectedDate, dayMetaByDate) {
+        dayMetaByDate[selectedDate] ?: CalendarLunarHelper.metaFor(selectedDate)
+    }
+
     val occurrenceByDate = remember(occurrences, zone) {
         occurrences.groupBy { Instant.ofEpochMilli(it.triggerAt).atZone(zone).toLocalDate() }
     }
@@ -120,15 +162,47 @@ fun ReminderCalendarScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 110.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            TimelyBrandBar(trailingIcons = listOf(Icons.Default.CalendarToday))
+            TimelyBrandBar(
+                trailingActions = listOf(
+                    BrandAction(
+                        icon = Icons.Default.Today,
+                        contentDescription = "回到今天",
+                        onClick = jumpToToday
+                    )
+                )
+            )
         }
 
         item {
-            PageHero(title = "日历")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PageHero(
+                    title = "日历",
+                    modifier = Modifier.weight(1f)
+                )
+                if (!isViewingToday) {
+                    Surface(
+                        onClick = jumpToToday,
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                        contentColor = MaterialTheme.colorScheme.primary
+                    ) {
+                        Text(
+                            text = "回到今天",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
         }
 
         item {
@@ -147,22 +221,22 @@ fun ReminderCalendarScreen(
                     when (viewMode) {
                         CalendarViewMode.MONTH -> {
                             currentMonth = currentMonth.minusMonths(1)
-                            selectedDate = currentMonth.atDay(1)
+                            onSelectDate(currentMonth.atDay(1))
                         }
 
-                        CalendarViewMode.WEEK -> selectedDate = selectedDate.minusWeeks(1)
-                        CalendarViewMode.DAY -> selectedDate = selectedDate.minusDays(1)
+                        CalendarViewMode.WEEK -> onSelectDate(selectedDate.minusWeeks(1))
+                        CalendarViewMode.DAY -> onSelectDate(selectedDate.minusDays(1))
                     }
                 },
                 onNext = {
                     when (viewMode) {
                         CalendarViewMode.MONTH -> {
                             currentMonth = currentMonth.plusMonths(1)
-                            selectedDate = currentMonth.atDay(1)
+                            onSelectDate(currentMonth.atDay(1))
                         }
 
-                        CalendarViewMode.WEEK -> selectedDate = selectedDate.plusWeeks(1)
-                        CalendarViewMode.DAY -> selectedDate = selectedDate.plusDays(1)
+                        CalendarViewMode.WEEK -> onSelectDate(selectedDate.plusWeeks(1))
+                        CalendarViewMode.DAY -> onSelectDate(selectedDate.plusDays(1))
                     }
                 }
             )
@@ -185,14 +259,17 @@ fun ReminderCalendarScreen(
                 item {
                     MonthViewCard(
                         currentMonth = currentMonth,
+                        today = today,
                         selectedDate = selectedDate,
                         occurrenceByDate = occurrenceByDate,
-                        onSelectDate = { selectedDate = it }
+                        dayMetaByDate = dayMetaByDate,
+                        onSelectDate = onSelectDate
                     )
                 }
                 item {
                     SelectedDayCard(
                         selectedDate = selectedDate,
+                        dayMeta = selectedDayMeta,
                         occurrences = selectedDayOccurrences,
                         onEdit = onEdit
                     )
@@ -202,9 +279,11 @@ fun ReminderCalendarScreen(
             CalendarViewMode.WEEK -> {
                 item {
                     WeekViewCard(
+                        today = today,
                         selectedDate = selectedDate,
                         occurrenceByDate = occurrenceByDate,
-                        onSelectDate = { selectedDate = it },
+                        dayMetaByDate = dayMetaByDate,
+                        onSelectDate = onSelectDate,
                         onEdit = onEdit
                     )
                 }
@@ -214,6 +293,7 @@ fun ReminderCalendarScreen(
                 item {
                     DayViewCard(
                         selectedDate = selectedDate,
+                        dayMeta = selectedDayMeta,
                         occurrences = selectedDayOccurrences,
                         onEdit = onEdit
                     )
@@ -238,25 +318,28 @@ private fun MonthSwitcherCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 18.dp),
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Icon(
-                imageVector = Icons.Default.ChevronLeft,
-                contentDescription = "上一个",
-                modifier = Modifier.clickable(onClick = onPrevious)
-            )
+            IconButton(onClick = onPrevious) {
+                Icon(
+                    imageVector = Icons.Default.ChevronLeft,
+                    contentDescription = "上一个"
+                )
+            }
             Text(
                 text = title,
-                style = MaterialTheme.typography.headlineLarge,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Icon(
-                imageVector = Icons.Default.ChevronRight,
-                contentDescription = "下一个",
-                modifier = Modifier.clickable(onClick = onNext)
-            )
+            IconButton(onClick = onNext) {
+                Icon(
+                    imageVector = Icons.Default.ChevronRight,
+                    contentDescription = "下一个"
+                )
+            }
         }
     }
 }
@@ -268,7 +351,7 @@ private fun ModeSwitchRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         CalendarViewMode.entries.forEach { mode ->
             Surface(
@@ -284,10 +367,14 @@ private fun ModeSwitchRow(
                 )
             ) {
                 Box(
-                    modifier = Modifier.padding(vertical = 16.dp),
+                    modifier = Modifier.padding(vertical = 12.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(text = mode.label, style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
@@ -297,36 +384,41 @@ private fun ModeSwitchRow(
 @Composable
 private fun MonthViewCard(
     currentMonth: YearMonth,
+    today: LocalDate,
     selectedDate: LocalDate,
     occurrenceByDate: Map<LocalDate, List<CalendarOccurrence>>,
+    dayMetaByDate: Map<LocalDate, CalendarDayMeta>,
     onSelectDate: (LocalDate) -> Unit
 ) {
     val cells = remember(currentMonth) { buildMonthCells(currentMonth) }
+    val rows = remember(cells) { buildMonthRows(cells) }
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = MaterialTheme.shapes.large
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)) {
             WeekdayHeader()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                buildMonthRows(cells).forEach { week ->
+                rows.forEach { week ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         week.forEach { date ->
                             CalendarCell(
                                 date = date,
                                 inMonth = date?.month == currentMonth.month,
+                                isToday = date == today,
                                 isSelected = date == selectedDate,
                                 count = date?.let { occurrenceByDate[it]?.size ?: 0 } ?: 0,
+                                meta = date?.let { dayMetaByDate[it] },
                                 modifier = Modifier.weight(1f),
                                 onClick = { date?.let(onSelectDate) }
                             )
@@ -340,8 +432,10 @@ private fun MonthViewCard(
 
 @Composable
 private fun WeekViewCard(
+    today: LocalDate,
     selectedDate: LocalDate,
     occurrenceByDate: Map<LocalDate, List<CalendarOccurrence>>,
+    dayMetaByDate: Map<LocalDate, CalendarDayMeta>,
     onSelectDate: (LocalDate) -> Unit,
     onEdit: (Long) -> Unit
 ) {
@@ -354,17 +448,22 @@ private fun WeekViewCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = MaterialTheme.shapes.large
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 18.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp)) {
+            WeekdayHeader()
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 days.forEach { day ->
                     CalendarCell(
                         date = day,
                         inMonth = true,
+                        isToday = day == today,
                         isSelected = day == selectedDate,
                         count = occurrenceByDate[day]?.size ?: 0,
+                        meta = dayMetaByDate[day],
                         modifier = Modifier.weight(1f),
                         onClick = { onSelectDate(day) }
                     )
@@ -381,14 +480,15 @@ private fun WeekViewCard(
                         .padding(top = 24.dp, bottom = 8.dp)
                 )
             } else {
-                Column(modifier = Modifier.padding(top = 18.dp)) {
+                Column(modifier = Modifier.padding(top = 18.dp, start = 4.dp, end = 4.dp)) {
                     days.forEach { day ->
                         val dayOccurrences = occurrenceByDate[day].orEmpty()
                         if (dayOccurrences.isNotEmpty()) {
                             Text(
                                 text = day.format(DAY_TITLE_FORMAT),
                                 style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.padding(bottom = 10.dp)
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
                             )
                             dayOccurrences.forEach { occurrence ->
                                 OccurrenceCard(occurrence = occurrence, onEdit = onEdit)
@@ -404,6 +504,7 @@ private fun WeekViewCard(
 @Composable
 private fun DayViewCard(
     selectedDate: LocalDate,
+    dayMeta: CalendarDayMeta,
     occurrences: List<CalendarOccurrence>,
     onEdit: (Long) -> Unit
 ) {
@@ -413,16 +514,17 @@ private fun DayViewCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = MaterialTheme.shapes.large
     ) {
-        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)) {
             Text(
                 text = selectedDate.format(DAY_TITLE_FORMAT),
-                style = MaterialTheme.typography.headlineLarge
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
             )
             Text(
-                text = "当天提醒 ${occurrences.size} 条",
-                style = MaterialTheme.typography.bodyLarge,
+                text = "${dayMeta.fullLunarDate} · 当天提醒 ${occurrences.size} 条",
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp)
+                modifier = Modifier.padding(top = 6.dp)
             )
 
             if (occurrences.isEmpty()) {
@@ -431,10 +533,10 @@ private fun DayViewCard(
                     icon = Icons.Default.CalendarToday,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 28.dp)
+                        .padding(top = 24.dp)
                 )
             } else {
-                Column(modifier = Modifier.padding(top = 16.dp)) {
+                Column(modifier = Modifier.padding(top = 14.dp)) {
                     occurrences.forEach { occurrence ->
                         OccurrenceCard(occurrence = occurrence, onEdit = onEdit)
                     }
@@ -447,6 +549,7 @@ private fun DayViewCard(
 @Composable
 private fun SelectedDayCard(
     selectedDate: LocalDate,
+    dayMeta: CalendarDayMeta,
     occurrences: List<CalendarOccurrence>,
     onEdit: (Long) -> Unit
 ) {
@@ -456,47 +559,55 @@ private fun SelectedDayCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = MaterialTheme.shapes.large
     ) {
-        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 20.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                    shape = MaterialTheme.shapes.large
+                    shape = RoundedCornerShape(16.dp)
                 ) {
                     Box(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.size(48.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.CalendarToday,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
-                Column(modifier = Modifier.padding(start = 16.dp)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 14.dp)
+                ) {
                     Text(
                         text = selectedDate.format(DAY_TITLE_FORMAT),
-                        style = MaterialTheme.typography.headlineLarge
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "当天提醒 ${occurrences.size} 条",
-                        style = MaterialTheme.typography.bodyLarge,
+                        text = "${dayMeta.fullLunarDate} · 当天提醒 ${occurrences.size} 条",
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp)
+                        modifier = Modifier.padding(top = 4.dp)
                     )
                 }
             }
 
             if (occurrences.isEmpty()) {
                 EmptyState(
-                    text = "这一天很轻松\n没有安排提醒哦",
+                    text = "这一天很轻松\n点击右下角 + 可直接为当天建提醒",
                     icon = Icons.Default.CalendarMonth,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 26.dp, bottom = 10.dp)
+                        .padding(top = 22.dp, bottom = 8.dp)
                 )
             } else {
-                Column(modifier = Modifier.padding(top = 18.dp)) {
+                Column(modifier = Modifier.padding(top = 14.dp)) {
                     occurrences.forEach { occurrence ->
                         OccurrenceCard(occurrence = occurrence, onEdit = onEdit)
                     }
@@ -529,61 +640,115 @@ private fun WeekdayHeader() {
 private fun CalendarCell(
     date: LocalDate?,
     inMonth: Boolean,
+    isToday: Boolean,
     isSelected: Boolean,
     count: Int,
+    meta: CalendarDayMeta?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val background = when {
-        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+        isSelected -> MaterialTheme.colorScheme.primary
+        isToday -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
         else -> Color.Transparent
     }
-    val textColor = when {
+    val cellShape = RoundedCornerShape(14.dp)
+    val dayTextColor = when {
         !inMonth || date == null -> MaterialTheme.colorScheme.outline
-        isSelected -> MaterialTheme.colorScheme.primary
+        isSelected -> MaterialTheme.colorScheme.onPrimary
+        isToday -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurface
+    }
+    val lunarTextColor = when {
+        !inMonth || date == null -> MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+        isSelected -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f)
+        meta?.isSpecialLabel == true -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Box(
         modifier = modifier
-            .aspectRatio(1f)
-            .clip(MaterialTheme.shapes.medium)
+            .height(56.dp)
+            .clip(cellShape)
             .background(background)
-            .clickable(enabled = date != null, onClick = onClick),
-        contentAlignment = Alignment.Center
+            .then(
+                if (isToday && !isSelected) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                        shape = cellShape
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(enabled = date != null, onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 2.dp)
     ) {
         if (date != null) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val badge = meta?.holidayBadge
+            if (badge != null) {
+                val badgeColor = when {
+                    isSelected -> MaterialTheme.colorScheme.onPrimary
+                    badge == HolidayBadge.REST -> HolidayRestColor
+                    else -> HolidayWorkColor
+                }
+                Text(
+                    text = if (badge == HolidayBadge.REST) "休" else "班",
+                    color = badgeColor,
+                    fontSize = 8.sp,
+                    lineHeight = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 2.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(
                     text = date.dayOfMonth.toString(),
-                    color = textColor,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                    color = dayTextColor,
+                    fontSize = 15.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium
                 )
+                Text(
+                    text = meta?.lunarLabel.orEmpty(),
+                    color = lunarTextColor,
+                    fontSize = 9.5.sp,
+                    lineHeight = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                    modifier = Modifier.padding(top = 1.dp)
+                )
+                Spacer(modifier = Modifier.height(3.dp))
                 if (count > 0) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 6.dp)
-                            .background(
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                },
-                                shape = MaterialTheme.shapes.small
-                            )
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = count.toString(),
-                            color = if (isSelected) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            },
-                            style = MaterialTheme.typography.labelMedium
-                        )
+                        val dotCount = count.coerceAtMost(3)
+                        val dotColor = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        }
+                        repeat(dotCount) {
+                            Box(
+                                modifier = Modifier
+                                    .size(4.5.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                        }
                     }
+                } else {
+                    Spacer(modifier = Modifier.height(4.5.dp))
                 }
             }
         }
@@ -607,25 +772,35 @@ private fun OccurrenceCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
+            ) {
                 Text(
                     text = occurrence.alarm.title,
-                    style = MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = TimeFormat.subtitle(occurrence.alarm),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
             Text(
                 text = TimeFormat.hhmm(occurrence.triggerAt),
-                style = MaterialTheme.typography.headlineLarge,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
             )
         }
@@ -646,4 +821,4 @@ private fun buildMonthRows(cells: List<LocalDate?>): List<List<LocalDate?>> =
 
 private val MONTH_FORMAT = DateTimeFormatter.ofPattern("yyyy年M月", Locale.CHINA)
 private val SHORT_DATE_FORMAT = DateTimeFormatter.ofPattern("M/d", Locale.CHINA)
-private val DAY_TITLE_FORMAT = DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)
+private val DAY_TITLE_FORMAT = DateTimeFormatter.ofPattern("M月d日 EEE", Locale.CHINA)

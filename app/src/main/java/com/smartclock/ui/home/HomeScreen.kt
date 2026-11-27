@@ -44,6 +44,8 @@ import com.smartclock.ui.home.calendar.ReminderCalendarScreen
 import com.smartclock.ui.home.reminder.ReminderInboxScreen
 import com.smartclock.ui.settings.SettingsPanel
 import com.smartclock.ui.template.TemplateScreen
+import java.time.LocalDate
+import java.time.ZoneId
 
 private enum class HomeSection {
     REMINDERS,
@@ -54,7 +56,7 @@ private enum class HomeSection {
 
 @Composable
 fun HomeScreen(
-    onAddReminder: (AlarmType) -> Unit,
+    onAddReminder: (AlarmType, Long?) -> Unit,
     onAddTemplate: (AlarmType, String) -> Unit,
     onEditReminder: (Long) -> Unit,
     onEditNextReminder: (Long) -> Unit,
@@ -65,6 +67,17 @@ fun HomeScreen(
 ) {
     var section by rememberSaveable { mutableStateOf(HomeSection.REMINDERS) }
     var quickAddExpanded by rememberSaveable { mutableStateOf(false) }
+    var selectedCalendarEpochDay by rememberSaveable { mutableStateOf(LocalDate.now().toEpochDay()) }
+    val selectedCalendarDate = remember(selectedCalendarEpochDay) {
+        LocalDate.ofEpochDay(selectedCalendarEpochDay)
+    }
+    val calendarDateMillis: () -> Long? = {
+        if (section == HomeSection.CALENDAR) {
+            selectedCalendarDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        } else {
+            null
+        }
+    }
     val haptic = LocalHapticFeedback.current
 
     Scaffold(
@@ -76,7 +89,7 @@ fun HomeScreen(
             if (section == HomeSection.REMINDERS || section == HomeSection.CALENDAR) {
                 Box {
                     QuickAddFab(
-                        onClick = { onAddReminder(AlarmType.ONCE) },
+                        onClick = { onAddReminder(AlarmType.ONCE, calendarDateMillis()) },
                         onLongClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             quickAddExpanded = true
@@ -90,14 +103,14 @@ fun HomeScreen(
                             text = { Text("倒计时") },
                             onClick = {
                                 quickAddExpanded = false
-                                onAddReminder(AlarmType.COUNTDOWN)
+                                onAddReminder(AlarmType.COUNTDOWN, null)
                             }
                         )
                         DropdownMenuItem(
                             text = { Text("纪念日") },
                             onClick = {
                                 quickAddExpanded = false
-                                onAddReminder(AlarmType.ANNIVERSARY)
+                                onAddReminder(AlarmType.ANNIVERSARY, calendarDateMillis())
                             }
                         )
                         DropdownMenuItem(
@@ -158,10 +171,12 @@ fun HomeScreen(
                 onEdit = onEditReminder,
                 onEditNext = onEditNextReminder,
                 onOpenDeleted = onOpenDeletedReminders,
-                onAddCountdown = { onAddReminder(AlarmType.COUNTDOWN) }
+                onAddCountdown = { onAddReminder(AlarmType.COUNTDOWN, null) }
             )
 
             HomeSection.CALENDAR -> ReminderCalendarScreen(
+                selectedDate = selectedCalendarDate,
+                onSelectDate = { selectedCalendarEpochDay = it.toEpochDay() },
                 modifier = Modifier.padding(padding),
                 onEdit = onEditReminder
             )

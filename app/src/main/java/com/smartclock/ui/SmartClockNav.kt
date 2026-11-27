@@ -22,7 +22,7 @@ object Routes {
     const val AUTH = "auth"
     const val GUIDE = "guide"
     const val HOME = "home"
-    const val EDIT = "edit/{type}/{id}?template={template}&mode={mode}"
+    const val EDIT = "edit/{type}/{id}?template={template}&mode={mode}&date={date}"
     const val SETTINGS = "settings"
     const val SYNC_CENTER = "sync-center"
     const val DELETED_REMINDERS = "deleted-reminders"
@@ -31,14 +31,16 @@ object Routes {
         type: AlarmType,
         id: Long,
         template: String? = null,
-        saveMode: AlarmSaveMode = AlarmSaveMode.NORMAL
+        saveMode: AlarmSaveMode = AlarmSaveMode.NORMAL,
+        initialDateMillis: Long? = null
     ): String {
         val encodedTemplate = template ?: ""
-        return "edit/${type.code}/$id?template=$encodedTemplate&mode=${saveMode.name}"
+        val dateArg = initialDateMillis ?: -1L
+        return "edit/${type.code}/$id?template=$encodedTemplate&mode=${saveMode.name}&date=$dateArg"
     }
 
     fun editExisting(id: Long, saveMode: AlarmSaveMode = AlarmSaveMode.NORMAL): String =
-        "edit/0/$id?template=&mode=${saveMode.name}"
+        "edit/0/$id?template=&mode=${saveMode.name}&date=-1"
 }
 
 @Composable
@@ -82,7 +84,9 @@ fun SmartClockNav(
 
         composable(Routes.HOME) {
             HomeScreen(
-                onAddReminder = { type -> nav.navigate(Routes.edit(type, 0L)) },
+                onAddReminder = { type, initialDateMillis ->
+                    nav.navigate(Routes.edit(type, 0L, initialDateMillis = initialDateMillis))
+                },
                 onAddTemplate = { type, template -> nav.navigate(Routes.edit(type, 0L, template)) },
                 onEditReminder = { id -> nav.navigate(Routes.editExisting(id)) },
                 onEditNextReminder = { id ->
@@ -111,6 +115,10 @@ fun SmartClockNav(
                 navArgument("mode") {
                     type = NavType.StringType
                     defaultValue = AlarmSaveMode.NORMAL.name
+                },
+                navArgument("date") {
+                    type = NavType.LongType
+                    defaultValue = -1L
                 }
             )
         ) { entry ->
@@ -120,12 +128,14 @@ fun SmartClockNav(
             val saveMode = entry.arguments?.getString("mode")
                 ?.let { runCatching { AlarmSaveMode.valueOf(it) }.getOrNull() }
                 ?: AlarmSaveMode.NORMAL
+            val initialDateMillis = entry.arguments?.getLong("date")?.takeIf { it > 0L }
             val alarmType = if (typeCode == 0) AlarmType.ONCE else AlarmType.fromCode(typeCode)
             AlarmEditScreen(
                 alarmId = id,
                 type = alarmType,
                 templateId = template,
                 saveMode = saveMode,
+                initialDateMillis = initialDateMillis,
                 onDone = { nav.popBackStack() }
             )
         }

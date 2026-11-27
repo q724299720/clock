@@ -83,6 +83,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -124,7 +125,9 @@ internal data class ReminderSection(
 )
 
 private val sectionDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault())
+    DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.getDefault())
+private val sameYearDateFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("M月d日", Locale.CHINA)
 private val monthDayFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MM-dd", Locale.getDefault())
 private val timeFormatter: DateTimeFormatter =
@@ -367,8 +370,8 @@ fun ReminderInboxScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(top = if (selectionMode) 12.dp else 18.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     sections.forEach { section ->
                         stickyHeader(
@@ -647,11 +650,10 @@ private fun ReminderCardCompact(
         displaySubtitle = row.subtitle
     }
     var showActionsMenu by remember(alarm.id) { mutableStateOf(false) }
-    val dividerHeight = 42.dp
-    // Reserve a dedicated touch target for the top-right actions menu so 12:20 never clips beneath it.
-    val timeAreaWidth = if (row.isCountdown) 132.dp else 128.dp
-    val timeFontSize = if (row.isCountdown) 22.sp else 31.5.sp
-    val timeLineHeight = if (row.isCountdown) 24.sp else 31.5.sp
+    val dividerHeight = 40.dp
+    val timeAreaWidth = if (row.isCountdown) 96.dp else 78.dp
+    val timeFontSize = if (row.isCountdown) 20.sp else 27.sp
+    val timeLineHeight = if (row.isCountdown) 22.sp else 29.sp
     val canRevealDelete = !selectionMode
     SwipeRevealDeleteContainer(
         itemId = alarm.id,
@@ -668,7 +670,7 @@ private fun ReminderCardCompact(
             modifier = foregroundModifier,
             color = MaterialTheme.colorScheme.surface,
             contentColor = MaterialTheme.colorScheme.onSurface,
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(22.dp),
             border = BorderStroke(
                 1.dp,
                 if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.82f)
@@ -678,38 +680,32 @@ private fun ReminderCardCompact(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(start = 14.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-            if (selectionMode) {
-                Surface(
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .padding(8.dp),
-                        contentAlignment = Alignment.Center
+                if (selectionMode) {
+                    Surface(
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp)
                     ) {
-                        if (selected) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary
-                            )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .padding(8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
                         }
                     }
+                    Spacer(modifier = Modifier.width(10.dp))
                 }
-                Spacer(modifier = Modifier.width(10.dp))
-            }
 
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .widthIn(min = 0.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
                 Box(
                     modifier = Modifier
                         .width(timeAreaWidth)
@@ -728,21 +724,112 @@ private fun ReminderCardCompact(
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         maxLines = 1,
-                        textAlign = TextAlign.Start,
-                        modifier = Modifier.padding(end = if (!selectionMode && showActions) 24.dp else 0.dp)
+                        softWrap = false,
+                        textAlign = TextAlign.Start
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 8.dp)
+                        .width(1.dp)
+                        .height(dividerHeight)
+                        .background(
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
+                            RoundedCornerShape(999.dp)
+                        )
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .widthIn(min = 0.dp),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = row.displayTitle,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 15.5.sp,
+                            lineHeight = 20.sp
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (alarm.enabled) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
 
-                    if (!selectionMode && showActions) {
-                        Box(modifier = Modifier.align(Alignment.TopEnd)) {
-                            Surface(
-                                modifier = Modifier.clickable { showActionsMenu = true },
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(
+                                alpha = if (alarm.enabled) 0.09f else 0.05f
+                            ),
+                            contentColor = if (alarm.enabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(
+                                    alpha = if (alarm.enabled) 0.14f else 0.08f
+                                )
+                            )
+                        ) {
+                            Text(
+                                text = row.typeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    letterSpacing = 0.sp
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
+
+                        Text(
+                            text = displaySubtitle,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 11.5.sp,
+                                lineHeight = 14.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                if (!selectionMode) {
+                    if (showActions) {
+                        Box(
+                            modifier = Modifier.padding(start = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clickable { showActionsMenu = true },
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.MoreVert,
                                     contentDescription = "更多",
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                             if (showActionsMenu) {
@@ -777,90 +864,28 @@ private fun ReminderCardCompact(
                             }
                         }
                     }
-                }
 
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = 8.dp)
-                        .width(1.dp)
-                        .height(dividerHeight)
-                        .background(
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
-                            RoundedCornerShape(999.dp)
-                        )
-                )
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .widthIn(min = 0.dp),
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier.width(46.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = row.displayTitle,
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, lineHeight = 18.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
-                            contentColor = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                        ) {
-                            Text(
-                                text = row.typeLabel,
-                                style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        Switch(
+                            checked = alarm.enabled,
+                            onCheckedChange = { enabled -> onToggle(alarm, enabled) },
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = 0.80f
+                                scaleY = 0.80f
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                                uncheckedThumbColor = MaterialTheme.colorScheme.surface,
+                                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant
                             )
-                        }
-                    }
-
-                    Text(
-                        text = displaySubtitle,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 10.sp, lineHeight = 13.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-            }
-
-            if (!selectionMode) {
-                Box(
-                    modifier = Modifier
-                        .width(52.dp)
-                        .padding(start = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Switch(
-                        checked = alarm.enabled,
-                        onCheckedChange = { enabled -> onToggle(alarm, enabled) },
-                        modifier = Modifier.graphicsLayer {
-                            scaleX = 0.82f
-                            scaleY = 0.82f
-                        },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                            checkedTrackColor = MaterialTheme.colorScheme.primary,
-                            uncheckedThumbColor = MaterialTheme.colorScheme.surface,
-                            uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                            uncheckedBorderColor = MaterialTheme.colorScheme.outlineVariant
                         )
-                    )
+                    }
                 }
-            }
             }
         }
     }
@@ -991,7 +1016,7 @@ private fun buildReminderRowUi(
         alarm = alarm,
         displayTitle = alarm.title.ifBlank { if (isCountdown) "倒计时" else "闹钟" },
         displayTime = displayTime,
-        subtitle = reminderSubtitle(alarm, runtime, now, zone),
+        subtitle = reminderSubtitle(alarm, runtime, referenceTime, now, zone),
         typeLabel = alarmTypeLabel(alarm),
         supportsNextActions = alarm.type != AlarmType.ONCE && !isCountdown,
         isCountdown = isCountdown,
@@ -1109,30 +1134,74 @@ private fun Long.toLocalDate(zone: ZoneId = ZoneId.systemDefault()): LocalDate =
 private fun reminderSubtitle(
     alarm: Alarm,
     runtime: CountdownRuntime?,
+    referenceTime: Long?,
     now: Long,
     zone: ZoneId
-): String = when (alarm.type) {
-    AlarmType.ONCE -> formatFull(alarm.triggerTime, zone)
-    AlarmType.COUNTDOWN -> when (runtime?.status) {
-        CountdownStatus.RUNNING -> "剩余 ${formatDuration(runtime.remainingAt(now))}"
-        CountdownStatus.PAUSED -> "已暂停 ${formatDuration(runtime.remainingSec)}"
-        null -> "倒计时 ${formatDuration(alarm.durationSec ?: 0)}"
-    }
-    AlarmType.WEEKLY -> {
-        if (alarm.scheduleMode == ScheduleMode.WORKDAY_CN) {
-            "工作日"
-        } else {
-            weekdaysText(alarm.repeatWeekdays)
+): String {
+    val base = when (alarm.type) {
+        AlarmType.ONCE -> formatCompactDate(alarm.triggerTime, now, zone)
+        AlarmType.COUNTDOWN -> return when (runtime?.status) {
+            CountdownStatus.RUNNING -> "剩余 ${formatDuration(runtime.remainingAt(now))}"
+            CountdownStatus.PAUSED -> "已暂停 ${formatDuration(runtime.remainingSec)}"
+            null -> "倒计时 ${formatDuration(alarm.durationSec ?: 0)}"
+        }
+        AlarmType.WEEKLY -> {
+            if (alarm.scheduleMode == ScheduleMode.WORKDAY_CN) {
+                "法定工作日"
+            } else {
+                weekdaysText(alarm.repeatWeekdays)
+            }
+        }
+        AlarmType.MONTHLY -> monthDaysTextFixed(alarm.repeatMonthDays, alarm.intervalMonths)
+        AlarmType.ANNIVERSARY -> {
+            val prefix = when (alarm.anniversaryCalendar) {
+                CalendarType.LUNAR -> "农历"
+                CalendarType.SOLAR -> "公历"
+            }
+            "$prefix ${formatMonthDay(alarm.triggerTime, zone)}"
         }
     }
-    AlarmType.MONTHLY -> monthDaysTextFixed(alarm.repeatMonthDays, alarm.intervalMonths)
-    AlarmType.ANNIVERSARY -> {
-        val prefix = when (alarm.anniversaryCalendar) {
-            CalendarType.LUNAR -> "农历"
-            CalendarType.SOLAR -> "公历"
-        }
-        val interval = if (alarm.intervalYears > 1) "每 ${alarm.intervalYears} 年" else "每年"
-        "$interval $prefix ${formatMonthDay(alarm.triggerTime, zone)}"
+    val relative = relativeHint(alarm, runtime, referenceTime, now, zone)
+    return when {
+        base.isBlank() -> relative.orEmpty()
+        relative.isNullOrBlank() -> base
+        else -> "$base · $relative"
+    }
+}
+
+internal fun relativeHint(
+    alarm: Alarm,
+    runtime: CountdownRuntime?,
+    referenceTime: Long?,
+    now: Long,
+    zone: ZoneId
+): String? {
+    if (isPastAlarm(alarm, runtime, now)) return "已过期"
+    if (!alarm.enabled) return null
+    val target = referenceTime ?: return null
+    val diffMs = target - now
+    if (diffMs <= 0L) return "即将提醒"
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val targetDate = Instant.ofEpochMilli(target).atZone(zone).toLocalDate()
+    val days = ChronoUnit.DAYS.between(today, targetDate)
+    return when {
+        diffMs < 60_000L -> "1分钟内"
+        diffMs < 3_600_000L -> "${(diffMs + 59_999L) / 60_000L}分钟后"
+        days == 0L -> "${diffMs / 3_600_000L}小时后"
+        days == 1L -> "明天"
+        days == 2L -> "后天"
+        else -> "${days}天后"
+    }
+}
+
+private fun formatCompactDate(epoch: Long?, now: Long, zone: ZoneId): String {
+    if (epoch == null) return "--"
+    val date = Instant.ofEpochMilli(epoch).atZone(zone).toLocalDate()
+    val currentYear = Instant.ofEpochMilli(now).atZone(zone).year
+    return if (date.year == currentYear) {
+        date.format(sameYearDateFormatter)
+    } else {
+        date.format(sectionDateFormatter)
     }
 }
 
@@ -1176,9 +1245,6 @@ private fun monthDaysTextFixed(bits: Int, intervalMonths: Int): String {
 
 private fun formatHm(epoch: Long?, zone: ZoneId): String =
     if (epoch == null) "--:--" else Instant.ofEpochMilli(epoch).atZone(zone).format(timeFormatter)
-
-private fun formatFull(epoch: Long?, zone: ZoneId): String =
-    if (epoch == null) "--" else Instant.ofEpochMilli(epoch).atZone(zone).format(sectionDateFormatter)
 
 private fun formatMonthDay(epoch: Long?, zone: ZoneId): String =
     Instant.ofEpochMilli(epoch ?: 0L).atZone(zone).format(monthDayFormatter)

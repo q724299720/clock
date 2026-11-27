@@ -352,17 +352,25 @@ private fun ModeStatusCard(loggedIn: Boolean) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 18.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             RoundIcon(icon = Icons.Default.PhoneAndroid, tint = MaterialTheme.colorScheme.primary)
-            Column(modifier = Modifier.padding(start = 16.dp)) {
-                Text(text = title, style = MaterialTheme.typography.headlineLarge)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp)
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                )
                 Text(
                     text = body,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp)
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
         }
@@ -386,16 +394,17 @@ private fun ActionRowCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 18.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(imageVector = icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 16.dp)
+                    .padding(start = 14.dp)
             )
             Icon(
                 imageVector = Icons.Default.ChevronRight,
@@ -531,21 +540,22 @@ private fun PermissionItemCard(
             RoundIcon(icon = item.icon, tint = MaterialTheme.colorScheme.primary)
             Text(
                 text = item.title,
-                style = MaterialTheme.typography.titleLarge,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 16.dp)
+                    .padding(start = 14.dp)
             )
             Text(
                 text = if (item.granted) "已开启" else "未开启",
                 color = if (item.granted) Color(0xFF20B15A) else MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.bodyMedium
             )
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 10.dp)
+                modifier = Modifier.padding(start = 8.dp)
             )
         }
     }
@@ -562,18 +572,23 @@ private fun PermissionSummaryCard(allGranted: Boolean, loading: Boolean) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 18.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            RoundIcon(icon = Icons.Default.VerifiedUser, tint = MaterialTheme.colorScheme.primary, large = true)
-            Column(modifier = Modifier.padding(start = 18.dp)) {
+            RoundIcon(icon = Icons.Default.VerifiedUser, tint = MaterialTheme.colorScheme.primary)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp)
+            ) {
                 Text(
                     text = when {
                         loading -> "正在检查权限"
                         allGranted -> "关键权限已就绪"
                         else -> "仍有权限未完成"
                     },
-                    style = MaterialTheme.typography.headlineLarge
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
                 )
                 Text(
                     text = when {
@@ -581,9 +596,9 @@ private fun PermissionSummaryCard(allGranted: Boolean, loading: Boolean) {
                         allGranted -> "精准闹钟、通知、悬浮窗和电池优化相关权限已配置完成。"
                         else -> "建议先把关键权限补齐，再做真实到点提醒测试。"
                     },
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp)
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
         }
@@ -603,15 +618,19 @@ private fun HuaweiTipsCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shape = MaterialTheme.shapes.large
     ) {
-        Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 18.dp)) {
-            Text("华为常见原因", style = MaterialTheme.typography.headlineLarge)
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)) {
+            Text(
+                "华为常见原因",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+            )
             Text(
                 "1. 应用启动管理仍是自动管理，后台活动被系统拦截。\n" +
                     "2. 通知没有开启横幅、锁屏显示或提醒权限。\n" +
                     "3. 电池优化未放行，息屏后后台提醒受限。",
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 10.dp)
+                modifier = Modifier.padding(top = 8.dp)
             )
             FlowButtonsRow(
                 titles = listOf(
