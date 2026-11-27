@@ -25,8 +25,12 @@ class ActiveAlarmCoordinator @Inject constructor(
     suspend fun restoreAllForUser(userId: Long) {
         val now = System.currentTimeMillis()
         expireStaleSnoozes(now)
-        clearScheduledForUser(userId)
-        alarmRepository.getAllAlarms(userId).forEach { alarm ->
+        val alarms = alarmRepository.getAllAlarms(userId)
+        val hasActiveCountdown = alarms.any {
+            it.status == 0 && it.enabled && it.type == AlarmType.COUNTDOWN && (it.triggerTime ?: 0L) > now
+        }
+        clearScheduledForUser(alarms, stopCountdown = !hasActiveCountdown)
+        alarms.forEach { alarm ->
             restoreAlarm(alarm, now)
         }
         syncStateStore.markFullRestore(now)
@@ -58,13 +62,13 @@ class ActiveAlarmCoordinator @Inject constructor(
         countdownStore.clear()
     }
 
-    private suspend fun clearScheduledForUser(userId: Long) {
-        if (userId >= 0) {
-            alarmRepository.getAllAlarms(userId).forEach { alarm ->
-                alarmScheduler.cancelScheduled(alarm.id)
-            }
+    private suspend fun clearScheduledForUser(alarms: List<Alarm>, stopCountdown: Boolean) {
+        alarms.forEach { alarm ->
+            alarmScheduler.cancelScheduled(alarm.id)
         }
-        alarmScheduler.stopCountdown()
+        if (stopCountdown) {
+            alarmScheduler.stopCountdown()
+        }
     }
 
     private suspend fun restoreAlarm(alarm: Alarm, now: Long) {

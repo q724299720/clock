@@ -16,6 +16,14 @@ class AlarmOccurrenceRepository @Inject constructor(
 ) {
 
     suspend fun upsertPrimary(alarmId: Long, triggerAt: Long): AlarmOccurrence {
+        val existing = dao.getByAlarmAndStatus(
+            alarmId = alarmId,
+            source = OccurrenceSource.PRIMARY.code,
+            status = OccurrenceStatus.PENDING.code
+        )
+        if (existing.size == 1 && existing.first().triggerAt == triggerAt) {
+            return existing.first().toDomain()
+        }
         val now = System.currentTimeMillis()
         dao.updatePendingForAlarm(
             alarmId = alarmId,

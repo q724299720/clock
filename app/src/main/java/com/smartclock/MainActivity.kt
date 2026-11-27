@@ -87,7 +87,7 @@ class MainActivity : ComponentActivity() {
 
     private fun extractLaunchRequest(intent: Intent?): MainLaunchRequest? {
         val alarmId = intent?.getLongExtra(EXTRA_OPEN_ALARM_ID, 0L) ?: 0L
-        return if (alarmId > 0L) {
+        return if (alarmId != 0L) {
             MainLaunchRequest(editAlarmId = alarmId)
         } else {
             null

@@ -179,6 +179,21 @@ class AlarmOccurrenceRepositoryTest {
         assertEquals(1, repo.getPendingByAlarm(42L).size)
     }
 
+    @Test
+    fun `upsertPrimary reuses matching pending occurrence without duplicating rows`() = runTest {
+        val dao = FakeAlarmOccurrenceDao()
+        val repo = AlarmOccurrenceRepository(dao)
+
+        val first = repo.upsertPrimary(10L, 50_000L)
+        val second = repo.upsertPrimary(10L, 50_000L)
+        val changed = repo.upsertPrimary(10L, 60_000L)
+
+        assertEquals(first.id, second.id)
+        assertEquals(1, repo.getPendingByAlarm(10L).size)
+        assertTrue(changed.id != first.id)
+        assertEquals(60_000L, repo.getPendingByAlarm(10L).single().triggerAt)
+    }
+
     private class FakeAlarmOccurrenceDao : AlarmOccurrenceDao {
         private val entities = linkedMapOf<Long, AlarmOccurrenceEntity>()
         private var nextId = 1L

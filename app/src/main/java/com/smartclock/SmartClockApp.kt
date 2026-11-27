@@ -102,10 +102,10 @@ class SmartClockApp : Application(), Configuration.Provider {
                 syncScheduler.cancelAllSync()
             }
 
-            if (shouldPerformDailyReconcile()) {
-                activeAlarmCoordinator.restoreAllForUser(userId)
-                WidgetUpdater.updateAll(applicationContext, force = true)
-            }
+            // Always reconcile AlarmManager on cold process start so alarms cleared by
+            // force-stop or aggressive ROM background policies are restored immediately.
+            activeAlarmCoordinator.restoreAllForUser(userId)
+            WidgetUpdater.updateAll(applicationContext, force = true)
         }
     }
 
@@ -116,11 +116,6 @@ class SmartClockApp : Application(), Configuration.Provider {
         if (alarmLogRepository.countPending(userId) > 0) return true
         val lastSuccessAt = syncStateStore.stateFlow.first().lastSuccessAt ?: return true
         return System.currentTimeMillis() - lastSuccessAt >= STARTUP_SYNC_STALE_MS
-    }
-
-    private suspend fun shouldPerformDailyReconcile(): Boolean {
-        val lastFullRestoreAt = syncStateStore.lastFullRestoreAt() ?: return true
-        return System.currentTimeMillis() - lastFullRestoreAt >= FULL_RESTORE_INTERVAL_MS
     }
 
     private fun cleanupDeletedAlarms() {
@@ -134,6 +129,5 @@ class SmartClockApp : Application(), Configuration.Provider {
         const val CHANNEL_REMINDER = "channel_reminder_v1"
         const val CHANNEL_COUNTDOWN = "channel_countdown"
         private const val STARTUP_SYNC_STALE_MS = 2 * 60 * 60 * 1000L
-        private const val FULL_RESTORE_INTERVAL_MS = 24 * 60 * 60 * 1000L
     }
 }
