@@ -7,8 +7,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,11 +48,13 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -79,11 +79,10 @@ import com.smartclock.ui.alarm.AlarmViewModel
 import com.smartclock.ui.component.SwipeRevealDeleteContainer
 import com.smartclock.ui.theme.TimeDisplayStyle
 import com.smartclock.util.ReminderScheduleResolver
-import java.text.SimpleDateFormat
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import java.util.Date
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -104,15 +103,32 @@ internal enum class ReminderTypeFilter(val label: String) {
     COUNTDOWN("倒计时")
 }
 
+@Immutable
+internal data class ReminderRowUi(
+    val alarm: Alarm,
+    val displayTitle: String,
+    val displayTime: String,
+    val subtitle: String,
+    val typeLabel: String,
+    val supportsNextActions: Boolean,
+    val isCountdown: Boolean,
+    val isRunningCountdown: Boolean
+)
+
+@Immutable
 internal data class ReminderSection(
     val key: String,
     val title: String,
-    val alarms: List<Alarm>
+    val alarms: List<Alarm>,
+    val items: List<ReminderRowUi> = emptyList()
 )
 
-private val sectionDateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-private val monthDayFormat = SimpleDateFormat("MM-dd", Locale.getDefault())
-private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+private val sectionDateFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault())
+private val monthDayFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("MM-dd", Locale.getDefault())
+private val timeFormatter: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -199,10 +215,39 @@ fun ReminderInboxScreen(
     }
     val allSelected = filteredAlarms.isNotEmpty() && filteredAlarms.all { it.id in selectedIds }
 
+    val currentSelectionMode by rememberUpdatedState(selectionMode)
+    val currentOnEdit by rememberUpdatedState(onEdit)
+    val currentOnEditNext by rememberUpdatedState(onEditNext)
+    val hasRevealedItem = remember { { revealedAlarmId != null } }
+    val handleRevealRequest = remember<(Long?) -> Unit> { { id -> revealedAlarmId = id } }
+    val handleItemClick = remember<(Long) -> Unit> {
+        { alarmId ->
+            if (currentSelectionMode) {
+                selectedIds = selectedIds.toggle(alarmId)
+            } else {
+                currentOnEdit(alarmId)
+            }
+        }
+    }
+    val handleItemLongPress = remember<(Long) -> Unit> {
+        { alarmId ->
+            if (currentSelectionMode) {
+                selectedIds = selectedIds.toggle(alarmId)
+            } else {
+                selectionMode = true
+                selectedIds = selectedIds + alarmId
+            }
+        }
+    }
+    val handleToggle = remember<(Alarm, Boolean) -> Unit>(vm) { { alarm, enabled -> vm.toggle(alarm, enabled) } }
+    val handleSkipToday = remember<(Alarm) -> Unit>(vm) { { alarm -> vm.skipToday(alarm) } }
+    val handleEditNext = remember<(Long) -> Unit> { { alarmId -> currentOnEditNext(alarmId) } }
+    val handleDelete = remember<(Alarm) -> Unit>(vm) { { alarm -> vm.delete(alarm) } }
+
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
             .collectLatest { isScrolling ->
-                if (isScrolling) revealedAlarmId = null
+                if (isScrolling && revealedAlarmId != null) revealedAlarmId = null
             }
     }
 
@@ -326,46 +371,37 @@ fun ReminderInboxScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     sections.forEach { section ->
-                        stickyHeader(key = "${section.key}_header") {
+                        stickyHeader(
+                            key = "${section.key}_header",
+                            contentType = "section_header"
+                        ) {
                             ReminderSectionHeader(section.title)
                         }
-                        items(section.alarms, key = { it.id }) { alarm ->
+                        items(
+                            items = section.items,
+                            key = { it.alarm.id },
+                            contentType = { if (it.isRunningCountdown) "countdown_card" else "reminder_card" }
+                        ) { row ->
+                            val alarm = row.alarm
                             ReminderCardCompact(
-                                alarm = alarm,
+                                row = row,
                                 now = now,
-                                countdownRuntime = countdownRuntime?.takeIf { it.alarmId == alarm.id },
+                                countdownRuntime = if (row.isCountdown) {
+                                    countdownRuntime?.takeIf { it.alarmId == alarm.id }
+                                } else {
+                                    null
+                                },
                                 selectionMode = selectionMode,
-                                selected = alarm.id in selectedIds,
+                                selected = if (selectionMode) alarm.id in selectedIds else false,
                                 isRevealed = revealedAlarmId == alarm.id,
-                                anyItemRevealed = revealedAlarmId != null,
-                                onRevealRequest = { revealedAlarmId = it },
-                                onClick = {
-                                    if (selectionMode) {
-                                        selectedIds = selectedIds.toggle(alarm.id)
-                                    } else {
-                                        onEdit(alarm.id)
-                                    }
-                                },
-                                onLongPress = {
-                                    if (selectionMode) {
-                                        selectedIds = selectedIds.toggle(alarm.id)
-                                    } else {
-                                        selectionMode = true
-                                        selectedIds = selectedIds + alarm.id
-                                    }
-                                },
-                                onToggle = { enabled -> vm.toggle(alarm, enabled) },
-                                onSkipToday = if (alarm.type == AlarmType.ONCE || alarm.type == AlarmType.COUNTDOWN) {
-                                    null
-                                } else {
-                                    { vm.skipToday(alarm) }
-                                },
-                                onEditNext = if (alarm.type == AlarmType.ONCE || alarm.type == AlarmType.COUNTDOWN) {
-                                    null
-                                } else {
-                                    { onEditNext(alarm.id) }
-                                },
-                                onDelete = { vm.delete(alarm) }
+                                hasRevealedItem = hasRevealedItem,
+                                onRevealRequest = handleRevealRequest,
+                                onClick = handleItemClick,
+                                onLongPress = handleItemLongPress,
+                                onToggle = handleToggle,
+                                onSkipToday = handleSkipToday,
+                                onEditNext = handleEditNext,
+                                onDelete = handleDelete
                             )
                         }
                     }
@@ -559,58 +595,73 @@ private fun EmptyReminderState(modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun ReminderCardCompact(
-    alarm: Alarm,
+private fun rememberCountdownDisplayNow(
+    alarmId: Long,
     now: Long,
-    countdownRuntime: CountdownRuntime?,
-    onToggle: (Boolean) -> Unit,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    onLongPress: () -> Unit = {},
-    onSkipToday: (() -> Unit)? = null,
-    onEditNext: (() -> Unit)? = null,
-    onDelete: (() -> Unit)? = null,
-    isRevealed: Boolean,
-    anyItemRevealed: Boolean,
-    onRevealRequest: (Long?) -> Unit,
-    selectionMode: Boolean = false,
-    selected: Boolean = false,
-    showActions: Boolean = true
-) {
-    val displayNow by produceState(
+    countdownRuntime: CountdownRuntime?
+): Long {
+    val liveNow by produceState(
         initialValue = now,
-        alarm.id,
+        alarmId,
         countdownRuntime?.status,
         countdownRuntime?.endAt
     ) {
-        if (alarm.type != AlarmType.COUNTDOWN || countdownRuntime?.status != CountdownStatus.RUNNING) {
-            value = now
-            return@produceState
-        }
         while (true) {
             value = System.currentTimeMillis()
             delay(1000)
         }
     }
+    return liveNow
+}
+
+@Composable
+private fun ReminderCardCompact(
+    row: ReminderRowUi,
+    now: Long,
+    countdownRuntime: CountdownRuntime?,
+    onToggle: (Alarm, Boolean) -> Unit,
+    onClick: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+    onLongPress: (Long) -> Unit = {},
+    onSkipToday: (Alarm) -> Unit = {},
+    onEditNext: (Long) -> Unit = {},
+    onDelete: (Alarm) -> Unit = {},
+    isRevealed: Boolean,
+    hasRevealedItem: () -> Boolean,
+    onRevealRequest: (Long?) -> Unit,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    showActions: Boolean = true
+) {
+    val alarm = row.alarm
+    val displayTime: String
+    val displaySubtitle: String
+    if (row.isRunningCountdown && countdownRuntime != null) {
+        val liveNow = rememberCountdownDisplayNow(alarm.id, now, countdownRuntime)
+        val remaining = countdownRuntime.remainingAt(liveNow)
+        displayTime = formatDuration(remaining)
+        displaySubtitle = "剩余 $displayTime"
+    } else {
+        displayTime = row.displayTime
+        displaySubtitle = row.subtitle
+    }
     var showActionsMenu by remember(alarm.id) { mutableStateOf(false) }
-    val supportsNextActions = alarm.type != AlarmType.ONCE && alarm.type != AlarmType.COUNTDOWN
     val dividerHeight = 42.dp
     // Reserve a dedicated touch target for the top-right actions menu so 12:20 never clips beneath it.
-    val timeAreaWidth = if (alarm.type == AlarmType.COUNTDOWN) 132.dp else 128.dp
-    val timeFontSize = if (alarm.type == AlarmType.COUNTDOWN) 22.sp else 31.5.sp
-    val timeLineHeight = if (alarm.type == AlarmType.COUNTDOWN) 24.sp else 31.5.sp
-    val canRevealDelete = !selectionMode && onDelete != null
+    val timeAreaWidth = if (row.isCountdown) 132.dp else 128.dp
+    val timeFontSize = if (row.isCountdown) 22.sp else 31.5.sp
+    val timeLineHeight = if (row.isCountdown) 24.sp else 31.5.sp
+    val canRevealDelete = !selectionMode
     SwipeRevealDeleteContainer(
         itemId = alarm.id,
         isRevealed = isRevealed,
-        anyItemRevealed = anyItemRevealed,
+        hasRevealedItem = hasRevealedItem,
         enabled = canRevealDelete,
         onRevealRequest = onRevealRequest,
-        onForegroundClick = onClick,
-        onForegroundLongClick = onLongPress,
-        onDelete = { onDelete?.invoke() },
+        onForegroundClick = { onClick(alarm.id) },
+        onForegroundLongClick = { onLongPress(alarm.id) },
+        onDelete = { onDelete(alarm) },
         modifier = modifier
     ) { foregroundModifier ->
         Surface(
@@ -622,7 +673,7 @@ private fun ReminderCardCompact(
                 1.dp,
                 if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.82f)
             ),
-            shadowElevation = 3.dp
+            shadowElevation = 2.dp
         ) {
             Row(
                 modifier = Modifier
@@ -666,7 +717,7 @@ private fun ReminderCardCompact(
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
-                        text = timeText(alarm, countdownRuntime, displayNow),
+                        text = displayTime,
                         style = TimeDisplayStyle.copy(
                             fontSize = timeFontSize,
                             lineHeight = timeLineHeight
@@ -694,34 +745,32 @@ private fun ReminderCardCompact(
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                 )
                             }
-                            DropdownMenu(
-                                expanded = showActionsMenu,
-                                onDismissRequest = { showActionsMenu = false }
-                            ) {
-                                if (supportsNextActions && onSkipToday != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("跳过今天") },
-                                        onClick = {
-                                            showActionsMenu = false
-                                            onSkipToday()
-                                        }
-                                    )
-                                }
-                                if (supportsNextActions && onEditNext != null) {
-                                    DropdownMenuItem(
-                                        text = { Text("仅本次修改") },
-                                        onClick = {
-                                            showActionsMenu = false
-                                            onEditNext()
-                                        }
-                                    )
-                                }
-                                if (onDelete != null) {
+                            if (showActionsMenu) {
+                                DropdownMenu(
+                                    expanded = true,
+                                    onDismissRequest = { showActionsMenu = false }
+                                ) {
+                                    if (row.supportsNextActions) {
+                                        DropdownMenuItem(
+                                            text = { Text("跳过今天") },
+                                            onClick = {
+                                                showActionsMenu = false
+                                                onSkipToday(alarm)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("仅本次修改") },
+                                            onClick = {
+                                                showActionsMenu = false
+                                                onEditNext(alarm.id)
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("删除") },
                                         onClick = {
                                             showActionsMenu = false
-                                            onDelete()
+                                            onDelete(alarm)
                                         }
                                     )
                                 }
@@ -747,20 +796,19 @@ private fun ReminderCardCompact(
                         .widthIn(min = 0.dp),
                     verticalArrangement = Arrangement.Center
                 ) {
-                    FlowRow(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = alarm.title.ifBlank {
-                                if (alarm.type == AlarmType.COUNTDOWN) "倒计时" else "闹钟"
-                            },
+                            text = row.displayTitle,
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, lineHeight = 18.sp),
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
 
                         Surface(
@@ -770,15 +818,16 @@ private fun ReminderCardCompact(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
                         ) {
                             Text(
-                                text = alarmTypeLabel(alarm),
+                                text = row.typeLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
+                                maxLines = 1,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                             )
                         }
                     }
 
                     Text(
-                        text = reminderSubtitle(alarm, countdownRuntime, displayNow),
+                        text = displaySubtitle,
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 10.sp, lineHeight = 13.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -797,7 +846,7 @@ private fun ReminderCardCompact(
                 ) {
                     Switch(
                         checked = alarm.enabled,
-                        onCheckedChange = onToggle,
+                        onCheckedChange = { enabled -> onToggle(alarm, enabled) },
                         modifier = Modifier.graphicsLayer {
                             scaleX = 0.82f
                             scaleY = 0.82f
@@ -855,9 +904,17 @@ private fun TypeFilterSheet(
     }
 }
 
+@Immutable
 internal data class ReminderInboxProjection(
     val filteredAlarms: List<Alarm>,
     val sections: List<ReminderSection>
+)
+
+private data class ComputedReminder(
+    val alarm: Alarm,
+    val runtime: CountdownRuntime?,
+    val referenceTime: Long?,
+    val row: ReminderRowUi
 )
 
 internal fun buildReminderInboxProjection(
@@ -868,16 +925,42 @@ internal fun buildReminderInboxProjection(
     typeFilter: ReminderTypeFilter,
     searchQuery: String
 ): ReminderInboxProjection {
-    val filteredAlarms = alarms
+    val zone = ZoneId.systemDefault()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val weekEnd = today.plusDays(6)
+    val normalizedQuery = searchQuery.trim()
+
+    val computed = alarms
         .filterBy(typeFilter)
-        .filterBy(timeFilter, countdownRuntime, now)
-        .filterBySearch(searchQuery, countdownRuntime, now)
-        .map { it to reminderSortTime(it, countdownRuntime, now) }
-        .sortedBy { it.second }
-        .map { it.first }
+        .mapNotNull { alarm ->
+            val runtime = countdownRuntime?.takeIf { it.alarmId == alarm.id }
+            val referenceTime = reminderReferenceTime(alarm, runtime, now)
+            val matchesTime = when (timeFilter) {
+                ReminderTimeFilter.ALL -> true
+                ReminderTimeFilter.TODAY -> referenceTime?.toLocalDate(zone) == today
+                ReminderTimeFilter.WEEK -> referenceTime?.toLocalDate(zone)?.let {
+                    !it.isBefore(today) && !it.isAfter(weekEnd)
+                } == true
+                ReminderTimeFilter.PAST -> isPastAlarm(alarm, runtime, now)
+            }
+            if (!matchesTime) return@mapNotNull null
+
+            val row = buildReminderRowUi(alarm, runtime, referenceTime, now, zone)
+            if (normalizedQuery.isNotBlank() && !matchesSearch(row, normalizedQuery)) {
+                return@mapNotNull null
+            }
+            ComputedReminder(
+                alarm = alarm,
+                runtime = runtime,
+                referenceTime = referenceTime,
+                row = row
+            )
+        }
+        .sortedBy { it.referenceTime ?: Long.MAX_VALUE }
+
     return ReminderInboxProjection(
-        filteredAlarms = filteredAlarms,
-        sections = buildReminderSections(filteredAlarms, countdownRuntime, now)
+        filteredAlarms = computed.map { it.alarm },
+        sections = buildReminderSections(computed, now, zone)
     )
 }
 
@@ -890,100 +973,109 @@ private fun List<Alarm>.filterBy(typeFilter: ReminderTypeFilter): List<Alarm> = 
     }
 }
 
-private fun List<Alarm>.filterBy(
-    timeFilter: ReminderTimeFilter,
-    countdownRuntime: CountdownRuntime?,
-    now: Long
-): List<Alarm> {
-    if (timeFilter == ReminderTimeFilter.ALL) return this
-
-    val today = LocalDate.now()
-    val weekEnd = today.plusDays(6)
-    return filter { alarm ->
-        val runtime = countdownRuntime?.takeIf { it.alarmId == alarm.id }
-        val triggerAt = reminderReferenceTime(alarm, runtime, now)
-        when (timeFilter) {
-            ReminderTimeFilter.ALL -> true
-            ReminderTimeFilter.TODAY -> triggerAt?.toLocalDate() == today
-            ReminderTimeFilter.WEEK -> triggerAt?.toLocalDate()?.let { !it.isBefore(today) && !it.isAfter(weekEnd) } == true
-            ReminderTimeFilter.PAST -> isPastAlarm(alarm, runtime, now)
-        }
+private fun buildReminderRowUi(
+    alarm: Alarm,
+    runtime: CountdownRuntime?,
+    referenceTime: Long?,
+    now: Long,
+    zone: ZoneId
+): ReminderRowUi {
+    val isCountdown = alarm.type == AlarmType.COUNTDOWN
+    val isRunningCountdown = isCountdown && runtime?.status == CountdownStatus.RUNNING
+    val displayTime = if (isCountdown) {
+        formatDuration(runtime?.remainingAt(now) ?: alarm.durationSec ?: 0)
+    } else {
+        formatHm(referenceTime ?: alarm.triggerTime, zone)
     }
+    return ReminderRowUi(
+        alarm = alarm,
+        displayTitle = alarm.title.ifBlank { if (isCountdown) "倒计时" else "闹钟" },
+        displayTime = displayTime,
+        subtitle = reminderSubtitle(alarm, runtime, now, zone),
+        typeLabel = alarmTypeLabel(alarm),
+        supportsNextActions = alarm.type != AlarmType.ONCE && !isCountdown,
+        isCountdown = isCountdown,
+        isRunningCountdown = isRunningCountdown
+    )
 }
 
-private fun List<Alarm>.filterBySearch(
-    query: String,
-    countdownRuntime: CountdownRuntime?,
-    now: Long
-): List<Alarm> {
-    val normalized = query.trim()
-    if (normalized.isBlank()) return this
-    return filter { alarm ->
-        val runtime = countdownRuntime?.takeIf { it.alarmId == alarm.id }
-        alarm.searchBlob(runtime, now).contains(normalized, ignoreCase = true)
-    }
+private fun matchesSearch(row: ReminderRowUi, query: String): Boolean {
+    val alarm = row.alarm
+    return row.displayTitle.contains(query, ignoreCase = true) ||
+        alarm.note.orEmpty().contains(query, ignoreCase = true) ||
+        alarm.label.orEmpty().contains(query, ignoreCase = true) ||
+        row.typeLabel.contains(query, ignoreCase = true) ||
+        row.subtitle.contains(query, ignoreCase = true) ||
+        row.displayTime.contains(query, ignoreCase = true)
 }
 
 private fun buildReminderSections(
-    alarms: List<Alarm>,
-    countdownRuntime: CountdownRuntime?,
-    now: Long
+    items: List<ComputedReminder>,
+    now: Long,
+    zone: ZoneId
 ): List<ReminderSection> {
-    if (alarms.isEmpty()) return emptyList()
+    if (items.isEmpty()) return emptyList()
 
-    val today = LocalDate.now()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     val tomorrow = today.plusDays(1)
     val weekEnd = today.plusDays(6)
     val monthEnd = today.plusDays(29)
     val yearEnd = today.plusDays(364)
 
-    val countdowns = mutableListOf<Alarm>()
-    val todayItems = mutableListOf<Alarm>()
-    val tomorrowItems = mutableListOf<Alarm>()
-    val weekItems = mutableListOf<Alarm>()
-    val monthItems = mutableListOf<Alarm>()
-    val yearItems = mutableListOf<Alarm>()
-    val laterItems = mutableListOf<Alarm>()
-    val pastItems = mutableListOf<Alarm>()
+    val countdowns = mutableListOf<ComputedReminder>()
+    val todayItems = mutableListOf<ComputedReminder>()
+    val tomorrowItems = mutableListOf<ComputedReminder>()
+    val weekItems = mutableListOf<ComputedReminder>()
+    val monthItems = mutableListOf<ComputedReminder>()
+    val yearItems = mutableListOf<ComputedReminder>()
+    val laterItems = mutableListOf<ComputedReminder>()
+    val pastItems = mutableListOf<ComputedReminder>()
 
-    alarms.forEach { alarm ->
-        val runtime = countdownRuntime?.takeIf { it.alarmId == alarm.id }
-        if (alarm.type == AlarmType.COUNTDOWN && runtime?.status == CountdownStatus.RUNNING) {
-            countdowns += alarm
+    items.forEach { item ->
+        if (item.row.isRunningCountdown) {
+            countdowns += item
             return@forEach
         }
 
-        if (isPastAlarm(alarm, runtime, now)) {
-            pastItems += alarm
+        if (isPastAlarm(item.alarm, item.runtime, now)) {
+            pastItems += item
             return@forEach
         }
 
-        val triggerDate = reminderReferenceTime(alarm, runtime, now)?.toLocalDate() ?: return@forEach
+        val triggerDate = item.referenceTime?.toLocalDate(zone) ?: return@forEach
         when {
-            triggerDate == today -> todayItems += alarm
-            triggerDate == tomorrow -> tomorrowItems += alarm
-            triggerDate <= weekEnd -> weekItems += alarm
-            triggerDate <= monthEnd -> monthItems += alarm
-            triggerDate <= yearEnd -> yearItems += alarm
-            else -> laterItems += alarm
+            triggerDate == today -> todayItems += item
+            triggerDate == tomorrow -> tomorrowItems += item
+            triggerDate <= weekEnd -> weekItems += item
+            triggerDate <= monthEnd -> monthItems += item
+            triggerDate <= yearEnd -> yearItems += item
+            else -> laterItems += item
+        }
+    }
+
+    fun MutableList<ReminderSection>.addSection(key: String, title: String, list: List<ComputedReminder>) {
+        if (list.isNotEmpty()) {
+            add(
+                ReminderSection(
+                    key = key,
+                    title = title,
+                    alarms = list.map { it.alarm },
+                    items = list.map { it.row }
+                )
+            )
         }
     }
 
     return buildList {
-        if (countdowns.isNotEmpty()) add(ReminderSection("countdown", "进行中的倒计时", countdowns))
-        if (todayItems.isNotEmpty()) add(ReminderSection("today", "今天", todayItems))
-        if (tomorrowItems.isNotEmpty()) add(ReminderSection("tomorrow", "明天", tomorrowItems))
-        if (weekItems.isNotEmpty()) add(ReminderSection("week", "一周内", weekItems))
-        if (monthItems.isNotEmpty()) add(ReminderSection("month", "一月内", monthItems))
-        if (yearItems.isNotEmpty()) add(ReminderSection("year", "一年内", yearItems))
-        if (laterItems.isNotEmpty()) add(ReminderSection("later", "一年以后", laterItems))
-        if (pastItems.isNotEmpty()) add(ReminderSection("past", "已过期", pastItems))
+        addSection("countdown", "进行中的倒计时", countdowns)
+        addSection("today", "今天", todayItems)
+        addSection("tomorrow", "明天", tomorrowItems)
+        addSection("week", "一周内", weekItems)
+        addSection("month", "一月内", monthItems)
+        addSection("year", "一年内", yearItems)
+        addSection("later", "一年以后", laterItems)
+        addSection("past", "已过期", pastItems)
     }
-}
-
-private fun reminderSortTime(alarm: Alarm, countdownRuntime: CountdownRuntime?, now: Long): Long {
-    val runtime = countdownRuntime?.takeIf { it.alarmId == alarm.id }
-    return reminderReferenceTime(alarm, runtime, now) ?: Long.MAX_VALUE
 }
 
 private fun reminderReferenceTime(
@@ -1011,38 +1103,16 @@ private fun isPastAlarm(
     else -> false
 }
 
-private fun Alarm.searchBlob(runtime: CountdownRuntime?, now: Long): String = buildString {
-    append(title)
-    append(' ')
-    append(note.orEmpty())
-    append(' ')
-    append(label.orEmpty())
-    append(' ')
-    append(alarmTypeLabel(this@searchBlob))
-    append(' ')
-    append(reminderSubtitle(this@searchBlob, runtime, now))
-    append(' ')
-    append(timeText(this@searchBlob, runtime, now))
-}
-
-private fun Long.toLocalDate(): LocalDate =
-    Instant.ofEpochMilli(this).atZone(ZoneId.systemDefault()).toLocalDate()
-
-private fun timeText(
-    alarm: Alarm,
-    countdownRuntime: CountdownRuntime?,
-    now: Long
-): String = when (alarm.type) {
-    AlarmType.COUNTDOWN -> formatDuration(countdownRuntime?.remainingAt(now) ?: alarm.durationSec ?: 0)
-    else -> formatHm(ReminderScheduleResolver.nextTrigger(alarm, now) ?: alarm.triggerTime)
-}
+private fun Long.toLocalDate(zone: ZoneId = ZoneId.systemDefault()): LocalDate =
+    Instant.ofEpochMilli(this).atZone(zone).toLocalDate()
 
 private fun reminderSubtitle(
     alarm: Alarm,
     runtime: CountdownRuntime?,
-    now: Long
+    now: Long,
+    zone: ZoneId
 ): String = when (alarm.type) {
-    AlarmType.ONCE -> formatFull(alarm.triggerTime)
+    AlarmType.ONCE -> formatFull(alarm.triggerTime, zone)
     AlarmType.COUNTDOWN -> when (runtime?.status) {
         CountdownStatus.RUNNING -> "剩余 ${formatDuration(runtime.remainingAt(now))}"
         CountdownStatus.PAUSED -> "已暂停 ${formatDuration(runtime.remainingSec)}"
@@ -1062,7 +1132,7 @@ private fun reminderSubtitle(
             CalendarType.SOLAR -> "公历"
         }
         val interval = if (alarm.intervalYears > 1) "每 ${alarm.intervalYears} 年" else "每年"
-        "$interval $prefix ${monthDayFormat.format(Date(alarm.triggerTime ?: 0L))}"
+        "$interval $prefix ${formatMonthDay(alarm.triggerTime, zone)}"
     }
 }
 
@@ -1074,28 +1144,44 @@ private fun alarmTypeLabel(alarm: Alarm): String = when (alarm.type) {
     AlarmType.ANNIVERSARY -> if (alarm.intervalYears > 1) "每 ${alarm.intervalYears} 年" else "每年"
 }
 
+private val WEEKDAY_NAMES = arrayOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
+
 private fun weekdaysText(bits: Int): String {
     if (bits == 0) return ""
-    val names = listOf("周日", "周一", "周二", "周三", "周四", "周五", "周六")
-    val all = (0..6).all { (bits and (1 shl it)) != 0 }
-    if (all) return "每天"
-    return (0..6)
-        .filter { (bits and (1 shl it)) != 0 }
-        .joinToString(" ") { names[it] }
+    if ((bits and 0x7F) == 0x7F) return "每天"
+    return buildString {
+        for (i in 0..6) {
+            if ((bits and (1 shl i)) != 0) {
+                if (isNotEmpty()) append(' ')
+                append(WEEKDAY_NAMES[i])
+            }
+        }
+    }
 }
 
 private fun monthDaysTextFixed(bits: Int, intervalMonths: Int): String {
-    val days = (1..31).filter { (bits and (1 shl it)) != 0 }
+    if (bits == 0) return ""
+    val days = buildString {
+        for (day in 1..31) {
+            if ((bits and (1 shl day)) != 0) {
+                if (isNotEmpty()) append(' ')
+                append(day)
+            }
+        }
+    }
     if (days.isEmpty()) return ""
     val prefix = if (intervalMonths > 1) "每 $intervalMonths 个月" else "每月"
-    return "$prefix ${days.joinToString(" ")} 日"
+    return "$prefix $days 日"
 }
 
-private fun formatHm(epoch: Long?): String =
-    if (epoch == null) "--:--" else timeFormat.format(Date(epoch))
+private fun formatHm(epoch: Long?, zone: ZoneId): String =
+    if (epoch == null) "--:--" else Instant.ofEpochMilli(epoch).atZone(zone).format(timeFormatter)
 
-private fun formatFull(epoch: Long?): String =
-    if (epoch == null) "--" else sectionDateFormat.format(Date(epoch))
+private fun formatFull(epoch: Long?, zone: ZoneId): String =
+    if (epoch == null) "--" else Instant.ofEpochMilli(epoch).atZone(zone).format(sectionDateFormatter)
+
+private fun formatMonthDay(epoch: Long?, zone: ZoneId): String =
+    Instant.ofEpochMilli(epoch ?: 0L).atZone(zone).format(monthDayFormatter)
 
 private fun formatDuration(totalSec: Int): String {
     val hours = totalSec / 3600

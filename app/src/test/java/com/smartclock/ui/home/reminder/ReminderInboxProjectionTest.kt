@@ -45,6 +45,8 @@ class ReminderInboxProjectionTest {
 
         assertEquals(listOf(3L, 2L, 1L), projection.filteredAlarms.map { it.id })
         assertEquals(listOf("today"), projection.sections.map { it.key })
+        assertEquals(listOf(3L, 2L, 1L), projection.sections.single().items.map { it.alarm.id })
+        assertEquals("单次", projection.sections.single().items.first().typeLabel)
     }
 
     private fun alarm(id: Long, triggerAt: Long, enabled: Boolean = true) = Alarm(
