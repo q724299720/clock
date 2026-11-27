@@ -169,7 +169,7 @@ fun AlarmEditScreen(
     val templateSlots = remember(selectedTemplateId) { templateTimeSlots(selectedTemplateId) }
     val isBatchTemplate =
         alarmId == 0L && selectedTemplateId != null && selectedTemplateId in BATCH_TEMPLATE_IDS
-    val overrideOnly = saveMode == AlarmSaveMode.OVERRIDE_NEXT && alarmId > 0L
+    val overrideOnly = saveMode == AlarmSaveMode.OVERRIDE_NEXT && alarmId != 0L
 
     LaunchedEffect(saveState) {
         if (saveState is AlarmSaveState.Success) {
