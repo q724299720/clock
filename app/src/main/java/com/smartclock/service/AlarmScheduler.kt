@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import com.smartclock.data.repository.AlarmOccurrenceRepository
 import com.smartclock.data.sync.SyncStateStore
@@ -12,6 +13,7 @@ import com.smartclock.domain.model.AlarmOccurrence
 import com.smartclock.domain.model.AlarmType
 import com.smartclock.domain.model.AlertPolicy
 import com.smartclock.domain.model.OccurrenceSource
+import com.smartclock.util.AdvanceNotifyHelper
 import com.smartclock.util.ReminderScheduleResolver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -37,7 +39,10 @@ class AlarmScheduler @Inject constructor(
             return
         }
 
-        val triggerAt = ReminderScheduleResolver.nextTrigger(alarm) ?: return
+        val triggerAt = ReminderScheduleResolver.nextTrigger(alarm) ?: run {
+            cancelAdvanceReminders(alarm.id, alarm.advanceNotifyDays)
+            return
+        }
         val occurrence = occurrenceRepository.upsertPrimary(alarm.id, triggerAt)
         val broadcast = buildBroadcastPendingIntent(alarm.id, occurrence)
         val showIntent = if (alarm.alertPolicy == AlertPolicy.WAKE_ALARM) {
@@ -46,6 +51,23 @@ class AlarmScheduler @Inject constructor(
             null
         }
         exactAlarmCapability.scheduleRtcWakeup(triggerAt, broadcast, showIntent)
+
+        cancelAdvanceReminders(alarm.id, alarm.advanceNotifyDays)
+        if (AdvanceNotifyHelper.supportsAdvanceNotify(alarm.type)) {
+            val now = System.currentTimeMillis()
+            AdvanceNotifyHelper.computeTriggers(
+                mainTriggerAt = triggerAt,
+                rawAdvanceDays = alarm.advanceNotifyDays,
+                now = now
+            ).forEach { adv ->
+                val advIntent = buildAdvancePendingIntent(
+                    alarmId = alarm.id,
+                    daysBefore = adv.daysBefore,
+                    mainTriggerAt = adv.mainTriggerAt
+                )
+                exactAlarmCapability.scheduleRtcWakeup(adv.triggerAt, advIntent, null)
+            }
+        }
         syncStateStore.setExactAlarmDegraded(!exactAlarmCapability.canScheduleExactAlarms())
     }
 
@@ -78,6 +100,15 @@ class AlarmScheduler @Inject constructor(
         alarmManager.cancel(buildPrimaryPendingIntent(alarmId))
         occurrenceRepository.getPendingByAlarm(alarmId).forEach { occurrence ->
             alarmManager.cancel(buildBroadcastPendingIntent(alarmId, occurrence))
+        }
+        cancelAdvanceReminders(alarmId, null)
+    }
+
+    private fun cancelAdvanceReminders(alarmId: Long, rawAdvanceDays: String?) {
+        val daysToCancel = (AdvanceNotifyHelper.CANCEL_CANDIDATE_DAYS +
+            AdvanceNotifyHelper.parseDays(rawAdvanceDays)).distinct()
+        daysToCancel.forEach { daysBefore ->
+            alarmManager.cancel(buildAdvancePendingIntent(alarmId, daysBefore, 0L))
         }
     }
 
@@ -163,6 +194,27 @@ class AlarmScheduler @Inject constructor(
         )
     }
 
+    private fun buildAdvancePendingIntent(
+        alarmId: Long,
+        daysBefore: Int,
+        mainTriggerAt: Long
+    ): PendingIntent {
+        val intent = Intent(context, AlarmReceiver::class.java).apply {
+            action = AlarmReceiver.ACTION_ADVANCE_FIRE
+            data = Uri.parse("smartclock://advance/$alarmId/$daysBefore")
+            putExtra(AlarmReceiver.EXTRA_ALARM_ID, alarmId)
+            putExtra(AlarmReceiver.EXTRA_ADVANCE_DAYS, daysBefore)
+            putExtra(AlarmReceiver.EXTRA_ORIGIN_TRIGGER_AT, mainTriggerAt)
+        }
+        val requestCode = ((alarmId.hashCode() and 0x0FFFFFFF) xor (ADVANCE_REQUEST_CODE_MASK or (daysBefore and 0xFF)))
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+    }
+
     private fun requestCodeFor(occurrence: AlarmOccurrence): Int =
         if (occurrence.source == OccurrenceSource.PRIMARY) {
             occurrence.alarmId.toInt()
@@ -172,5 +224,6 @@ class AlarmScheduler @Inject constructor(
 
     companion object {
         private const val SNOOZE_REQUEST_CODE_MASK = 0x40000000
+        private const val ADVANCE_REQUEST_CODE_MASK = 0x50000000
     }
 }

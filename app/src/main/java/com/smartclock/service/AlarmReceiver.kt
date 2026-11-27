@@ -19,7 +19,9 @@ import com.smartclock.domain.model.AlarmType
 import com.smartclock.domain.model.OccurrenceSource
 import com.smartclock.domain.model.OccurrenceStatus
 import com.smartclock.domain.model.allowsOccurrence
+import com.smartclock.util.AdvanceNotifyHelper
 import com.smartclock.util.ReminderScheduleResolver
+import com.smartclock.util.TimeFormat
 import com.smartclock.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -43,7 +45,9 @@ class AlarmReceiver : BroadcastReceiver() {
             try {
                 when (action) {
                     ACTION_FIRE -> handleFire(context, intent)
+                    ACTION_ADVANCE_FIRE -> handleAdvanceFire(context, intent)
                     ACTION_DISMISS_NOTIFICATION -> handleDismissNotification(context, intent)
+                    ACTION_DISMISS_ADVANCE_NOTIFICATION -> handleDismissAdvanceNotification(context, intent)
                     ACTION_SNOOZE_NOTIFICATION -> handleSnoozeNotification(context, intent)
                 }
             } finally {
@@ -115,7 +119,8 @@ class AlarmReceiver : BroadcastReceiver() {
                     title = title,
                     originTriggerAt = effectiveFiredAt,
                     vibrate = alarm.vibrate,
-                    snoozeMinutes = alarm.snoozeMinutes
+                    snoozeMinutes = alarm.snoozeMinutes,
+                    ringtone = alarm.ringtone
                 )
             }
             AlertPolicy.QUIET_REMINDER -> {
@@ -142,6 +147,38 @@ class AlarmReceiver : BroadcastReceiver() {
             }
         }
         WidgetUpdater.updateAll(context.applicationContext)
+    }
+
+    private suspend fun handleAdvanceFire(context: Context, intent: Intent) {
+        val alarmId = intent.getLongExtra(EXTRA_ALARM_ID, 0L)
+        val daysBefore = intent.getIntExtra(EXTRA_ADVANCE_DAYS, 0)
+        val mainTriggerAt = intent.getLongExtra(EXTRA_ORIGIN_TRIGGER_AT, 0L)
+        if (alarmId == 0L || daysBefore <= 0) return
+
+        val alarm = repository.getById(alarmId) ?: return
+        if (!alarm.enabled || !AdvanceNotifyHelper.supportsAdvanceNotify(alarm.type)) return
+        if (daysBefore !in AdvanceNotifyHelper.parseDays(alarm.advanceNotifyDays)) return
+
+        val effectiveMainTriggerAt = mainTriggerAt.takeIf { it > 0L }
+            ?: ReminderScheduleResolver.nextTrigger(alarm)
+            ?: alarm.triggerTime
+            ?: return
+        val title = alarm.title.takeIf { it.isNotBlank() } ?: DEFAULT_TITLE
+        Log.i(TAG, "Posting advance reminder alarmId=$alarmId daysBefore=$daysBefore")
+        showAdvanceNotification(
+            context = context,
+            alarmId = alarmId,
+            title = title,
+            daysBefore = daysBefore,
+            mainTriggerAt = effectiveMainTriggerAt
+        )
+    }
+
+    private fun handleDismissAdvanceNotification(context: Context, intent: Intent) {
+        val alarmId = intent.getLongExtra(EXTRA_ALARM_ID, 0L)
+        val daysBefore = intent.getIntExtra(EXTRA_ADVANCE_DAYS, 0)
+        if (alarmId == 0L || daysBefore <= 0) return
+        notificationManager(context).cancel(advanceNotificationId(alarmId, daysBefore))
     }
 
     private suspend fun handleDismissNotification(context: Context, intent: Intent) {
@@ -268,6 +305,54 @@ class AlarmReceiver : BroadcastReceiver() {
         )
     }
 
+    private fun showAdvanceNotification(
+        context: Context,
+        alarmId: Long,
+        title: String,
+        daysBefore: Int,
+        mainTriggerAt: Long
+    ) {
+        val notifId = advanceNotificationId(alarmId, daysBefore)
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            notifId,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val dismissIntent = PendingIntent.getBroadcast(
+            context,
+            notifId xor 0x01000000,
+            Intent(context, AlarmReceiver::class.java).apply {
+                action = ACTION_DISMISS_ADVANCE_NOTIFICATION
+                data = Uri.parse("smartclock://advance-dismiss/$alarmId/$daysBefore")
+                putExtra(EXTRA_ALARM_ID, alarmId)
+                putExtra(EXTRA_ADVANCE_DAYS, daysBefore)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val body = if (daysBefore == 1) {
+            "明天 ${TimeFormat.hhmm(mainTriggerAt)} · 提前 1 天提醒"
+        } else {
+            "提前 $daysBefore 天提醒 · ${TimeFormat.full(mainTriggerAt)}"
+        }
+        val notification = NotificationCompat.Builder(context, SmartClockApp.CHANNEL_REMINDER)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(contentIntent)
+            .setAutoCancel(true)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "知道了", dismissIntent)
+            .build()
+
+        notificationManager(context).notify(notifId, notification)
+    }
+
+    private fun advanceNotificationId(alarmId: Long, daysBefore: Int): Int =
+        ((alarmId.hashCode() and 0x00FFFFFF) xor (0x50000000 or (daysBefore and 0xFF)))
+
     private fun dismissNotification(context: Context, alarmId: Long) {
         notificationManager(context).cancel(alarmId.toInt())
     }
@@ -277,7 +362,9 @@ class AlarmReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_FIRE = "com.smartclock.action.ALARM_FIRE"
+        const val ACTION_ADVANCE_FIRE = "com.smartclock.action.ALARM_ADVANCE_FIRE"
         const val ACTION_DISMISS_NOTIFICATION = "com.smartclock.action.REMINDER_DISMISS"
+        const val ACTION_DISMISS_ADVANCE_NOTIFICATION = "com.smartclock.action.REMINDER_ADVANCE_DISMISS"
         const val ACTION_SNOOZE_NOTIFICATION = "com.smartclock.action.REMINDER_SNOOZE"
 
         const val EXTRA_ALARM_ID = "alarm_id"
@@ -286,6 +373,7 @@ class AlarmReceiver : BroadcastReceiver() {
         const val EXTRA_OCCURRENCE_SOURCE = "occurrence_source"
         const val EXTRA_ORIGIN_TRIGGER_AT = "origin_trigger_at"
         const val EXTRA_SNOOZE_MINUTES = "snooze_minutes"
+        const val EXTRA_ADVANCE_DAYS = "advance_days"
 
         private const val DEFAULT_TITLE = "闹钟"
         private const val DEFAULT_SNOOZE_MINUTES = 5

@@ -30,6 +30,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.smartclock.R
 import com.smartclock.SmartClockApp
+import com.smartclock.util.AlarmRingtoneHelper
+import com.smartclock.util.RingtoneChoice
 import com.smartclock.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +56,7 @@ class AlarmAlertService : Service() {
     private var currentTitle: String = DEFAULT_TITLE
     private var currentOriginTriggerAt: Long = 0L
     private var currentVibrate: Boolean = true
+    private var currentRingtone: String? = null
     private var currentSnoozeMinutes: Int = DEFAULT_SNOOZE_MINUTES
     private var alertActionInFlight: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
@@ -118,6 +121,7 @@ class AlarmAlertService : Service() {
             ?.takeIf { it > 0L }
             ?: System.currentTimeMillis()
         currentVibrate = intent?.getBooleanExtra(EXTRA_VIBRATE, true) ?: true
+        currentRingtone = intent?.getStringExtra(EXTRA_RINGTONE)
         currentSnoozeMinutes = intent?.getIntExtra(
             EXTRA_SNOOZE_MINUTES,
             DEFAULT_SNOOZE_MINUTES
@@ -138,20 +142,30 @@ class AlarmAlertService : Service() {
 
     private fun startAlerting() {
         stopAlerting()
-        requestAlarmAudioFocus()
-
-        runCatching {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            ringtone = RingtoneManager.getRingtone(applicationContext, uri)?.apply {
-                audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    isLooping = true
+        val ringtoneChoice = AlarmRingtoneHelper.parse(currentRingtone)
+        if (ringtoneChoice !is RingtoneChoice.Silent) {
+            requestAlarmAudioFocus()
+            runCatching {
+                val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                val targetRingtone = when (ringtoneChoice) {
+                    is RingtoneChoice.Custom -> {
+                        runCatching {
+                            RingtoneManager.getRingtone(applicationContext, Uri.parse(ringtoneChoice.uriString))
+                        }.getOrNull() ?: defaultUri?.let { RingtoneManager.getRingtone(applicationContext, it) }
+                    }
+                    else -> defaultUri?.let { RingtoneManager.getRingtone(applicationContext, it) }
                 }
-                play()
+                ringtone = targetRingtone?.apply {
+                    audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        isLooping = true
+                    }
+                    play()
+                }
             }
         }
 
@@ -561,6 +575,7 @@ class AlarmAlertService : Service() {
         const val EXTRA_SNOOZE_MINUTES = "alert_snooze_minutes"
         const val EXTRA_DEFER_UNTIL = "alert_defer_until"
         const val EXTRA_VIBRATE = "alert_vibrate"
+        const val EXTRA_RINGTONE = "alert_ringtone"
 
         private const val DEFAULT_TITLE = "\u95f9\u949f"
         private const val DEFAULT_SNOOZE_MINUTES = 5
@@ -605,7 +620,8 @@ class AlarmAlertService : Service() {
             title: String,
             originTriggerAt: Long,
             vibrate: Boolean,
-            snoozeMinutes: Int
+            snoozeMinutes: Int,
+            ringtone: String? = null
         ) {
             ContextCompat.startForegroundService(
                 context,
@@ -616,6 +632,7 @@ class AlarmAlertService : Service() {
                     putExtra(EXTRA_ORIGIN_TRIGGER_AT, originTriggerAt)
                     putExtra(EXTRA_VIBRATE, vibrate)
                     putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes.coerceAtLeast(0))
+                    ringtone?.let { putExtra(EXTRA_RINGTONE, it) }
                 }
             )
         }

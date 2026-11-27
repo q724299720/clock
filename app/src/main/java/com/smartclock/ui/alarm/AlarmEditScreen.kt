@@ -1,8 +1,15 @@
 package com.smartclock.ui.alarm
 
+import android.app.Activity
 import android.app.DatePickerDialog
 import android.content.Context
+import android.content.Intent
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -61,6 +68,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartclock.domain.model.Alarm
 import com.smartclock.domain.model.AlarmTemplateIds
 import com.smartclock.domain.model.AlarmType
+import com.smartclock.domain.model.AlertPolicy
 import com.smartclock.domain.model.CalendarType
 import com.smartclock.domain.model.ScheduleMode
 import com.smartclock.domain.model.defaultAlertPolicy
@@ -69,7 +77,10 @@ import com.smartclock.ui.component.DurationPicker
 import com.smartclock.ui.component.TimeWheelPicker
 import com.smartclock.ui.component.WeekChipRow
 import com.smartclock.ui.theme.labelColorHex
+import com.smartclock.util.AdvanceNotifyHelper
+import com.smartclock.util.AlarmRingtoneHelper
 import com.smartclock.util.ReminderScheduleResolver
+import com.smartclock.util.RingtoneChoice
 import com.smartclock.util.WorkdayCoverage
 import com.smartclock.util.TimeFormat
 import java.text.SimpleDateFormat
@@ -123,6 +134,7 @@ private fun editFingerprint(vararg values: Any?): String =
 private const val EVERY_DAY_BITS = 0b1111111
 private val BATCH_TEMPLATE_IDS = setOf(AlarmTemplateIds.MEDICINE, AlarmTemplateIds.WATER)
 private val ROW_DATE_FORMAT = SimpleDateFormat("yyyy-MM-dd EEE", Locale.CHINA)
+private val PREVIEW_ADVANCE_FORMAT = SimpleDateFormat("M月d日 HH:mm", Locale.CHINA)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -157,11 +169,52 @@ fun AlarmEditScreen(
     var triggerDate by remember { mutableLongStateOf(startOfDay(System.currentTimeMillis())) }
     var lunar by remember { mutableStateOf(false) }
     var vibrate by remember { mutableStateOf(true) }
+    var alertPolicy by remember { mutableStateOf(defaultAlertPolicy(type, templateId)) }
+    var alertPolicyTouched by remember(alarmId) { mutableStateOf(false) }
+    var ringtone by remember { mutableStateOf<String?>(null) }
+    var advanceDays by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var scheduleMode by remember { mutableStateOf(ScheduleMode.NORMAL) }
     var intervalMonths by remember { mutableIntStateOf(1) }
     var intervalYears by remember { mutableIntStateOf(1) }
     var snoozeMinutes by remember { mutableIntStateOf(5) }
     var selectedBatchSlotIds by remember { mutableStateOf(setOf<String>()) }
+
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val data = result.data
+            val pickedUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                data?.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_PICKED_URI)
+            }
+            val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ringtone = AlarmRingtoneHelper.encodeFromPickerResult(
+                pickedUriString = pickedUri?.toString(),
+                defaultAlarmUriString = defaultUri?.toString()
+            )
+        }
+    }
+
+    fun openRingtonePicker() {
+        val defaultUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+        val existingUri: Uri? = when (val choice = AlarmRingtoneHelper.parse(ringtone)) {
+            RingtoneChoice.Default -> defaultUri
+            RingtoneChoice.Silent -> null
+            is RingtoneChoice.Custom -> runCatching { Uri.parse(choice.uriString) }.getOrNull() ?: defaultUri
+        }
+        val pickerIntent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALARM)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "选择提醒铃声")
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_DEFAULT_URI, defaultUri)
+            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existingUri)
+        }
+        runCatching { ringtonePickerLauncher.launch(pickerIntent) }
+    }
     var showRepeatSheet by remember { mutableStateOf(false) }
     var advancedExpanded by remember { mutableStateOf(false) }
     var autoAdjustedNotice by remember { mutableStateOf<String?>(null) }
@@ -209,6 +262,10 @@ fun AlarmEditScreen(
             triggerDate = effectiveDateMillis
             lunar = false
             vibrate = true
+            alertPolicy = defaultAlertPolicy(type, templateId)
+            alertPolicyTouched = false
+            ringtone = null
+            advanceDays = emptySet()
             scheduleMode = ScheduleMode.NORMAL
             intervalMonths = 1
             intervalYears = 1
@@ -223,6 +280,7 @@ fun AlarmEditScreen(
                 intervalMonths = preset.intervalMonths
                 intervalYears = preset.intervalYears
                 lunar = preset.useLunar
+                alertPolicy = defaultAlertPolicy(preset.type, templateId)
                 if (preset.repeatMode == RepeatMode.DAILY) {
                     weekBits = EVERY_DAY_BITS
                 }
@@ -247,6 +305,10 @@ fun AlarmEditScreen(
             note = existingAlarm.note.orEmpty()
             label = existingAlarm.label
             vibrate = existingAlarm.vibrate
+            alertPolicy = existingAlarm.alertPolicy
+            alertPolicyTouched = true
+            ringtone = existingAlarm.ringtone
+            advanceDays = AdvanceNotifyHelper.parseDays(existingAlarm.advanceNotifyDays).toSet()
             lunar = existingAlarm.anniversaryCalendar == CalendarType.LUNAR
             scheduleMode = existingAlarm.scheduleMode
             intervalMonths = existingAlarm.intervalMonths
@@ -270,7 +332,7 @@ fun AlarmEditScreen(
                 durationMinutes = (it % 3600) / 60
                 durationSeconds = it % 60
             }
-            advancedExpanded = note.isNotBlank() || !vibrate || snoozeMinutes != 5
+            advancedExpanded = note.isNotBlank() || !vibrate || snoozeMinutes != 5 || ringtone != null
         }
         loaded = true
     }
@@ -297,6 +359,9 @@ fun AlarmEditScreen(
         triggerDate,
         lunar,
         vibrate,
+        alertPolicy,
+        ringtone,
+        advanceDays.sorted(),
         scheduleMode,
         intervalMonths,
         intervalYears,
@@ -384,11 +449,12 @@ fun AlarmEditScreen(
                     note = note.ifBlank { null },
                     durationSec = durationHours * 3600 + durationMinutes * 60 + durationSeconds,
                     vibrate = vibrate,
+                    ringtone = ringtone,
                     snoozeMinutes = snoozeMinutes,
                     label = label,
                     color = label?.let { labelColorHex(it) },
                     templateId = selectedTemplateId,
-                    alertPolicy = defaultAlertPolicy(AlarmType.COUNTDOWN, selectedTemplateId),
+                    alertPolicy = alertPolicy,
                     timeAnchorMode = defaultTimeAnchorMode(AlarmType.COUNTDOWN)
                 )
             )
@@ -413,6 +479,9 @@ fun AlarmEditScreen(
                         weekBits = weekBits,
                         lunar = lunar,
                         vibrate = vibrate,
+                        alertPolicy = alertPolicy,
+                        ringtone = ringtone,
+                        advanceDays = advanceDays,
                         snoozeMinutes = snoozeMinutes,
                         scheduleMode = scheduleMode,
                         intervalMonths = intervalMonths,
@@ -436,6 +505,9 @@ fun AlarmEditScreen(
                     weekBits = weekBits,
                     lunar = lunar,
                     vibrate = vibrate,
+                    alertPolicy = alertPolicy,
+                    ringtone = ringtone,
+                    advanceDays = advanceDays,
                     snoozeMinutes = snoozeMinutes,
                     scheduleMode = scheduleMode,
                     intervalMonths = intervalMonths,
@@ -459,6 +531,15 @@ fun AlarmEditScreen(
                 intervalYears = intervalYears,
                 onRepeatModeChange = { mode ->
                     repeatMode = mode
+                    if (alarmId == 0L && !alertPolicyTouched) {
+                        val nextType = when (mode) {
+                            RepeatMode.ONCE -> AlarmType.ONCE
+                            RepeatMode.DAILY, RepeatMode.WEEKLY -> AlarmType.WEEKLY
+                            RepeatMode.MONTHLY -> AlarmType.MONTHLY
+                            RepeatMode.YEARLY -> AlarmType.ANNIVERSARY
+                        }
+                        alertPolicy = defaultAlertPolicy(nextType, selectedTemplateId)
+                    }
                     when (mode) {
                         RepeatMode.ONCE -> {
                             scheduleMode = ScheduleMode.NORMAL
@@ -515,6 +596,9 @@ fun AlarmEditScreen(
         weekBits,
         lunar,
         vibrate,
+        alertPolicy,
+        ringtone,
+        advanceDays,
         snoozeMinutes,
         scheduleMode,
         intervalMonths,
@@ -537,6 +621,9 @@ fun AlarmEditScreen(
                 weekBits = weekBits,
                 lunar = lunar,
                 vibrate = vibrate,
+                alertPolicy = alertPolicy,
+                ringtone = ringtone,
+                advanceDays = advanceDays,
                 snoozeMinutes = snoozeMinutes,
                 scheduleMode = scheduleMode,
                 intervalMonths = intervalMonths,
@@ -563,11 +650,28 @@ fun AlarmEditScreen(
             } else {
                 ReminderScheduleResolver.nextTrigger(effectivePreviewAlarm)
             }
-            next?.let {
-                if (previewAlarm.type == AlarmType.ONCE) {
-                    "计划提醒：${TimeFormat.full(it)}"
+            next?.let { nextAt ->
+                val mainLine = if (previewAlarm.type == AlarmType.ONCE) {
+                    "计划提醒：${TimeFormat.full(nextAt)}"
                 } else {
-                    "下次提醒：${TimeFormat.full(it)}"
+                    "下次提醒：${TimeFormat.full(nextAt)}"
+                }
+                if (!overrideOnly && supportsAdvanceNotifyForRepeat(repeatMode) && advanceDays.isNotEmpty()) {
+                    val triggers = AdvanceNotifyHelper.computeTriggers(
+                        mainTriggerAt = nextAt,
+                        rawAdvanceDays = AdvanceNotifyHelper.formatDays(advanceDays),
+                        now = System.currentTimeMillis()
+                    )
+                    if (triggers.isEmpty()) {
+                        "$mainLine\n所选提前提醒时间已过，本次将仅在正点提醒"
+                    } else {
+                        val advSummary = triggers.joinToString("、") {
+                            PREVIEW_ADVANCE_FORMAT.format(Date(it.triggerAt))
+                        }
+                        "$mainLine\n提前提醒：$advSummary"
+                    }
+                } else {
+                    mainLine
                 }
             }
         }
@@ -800,6 +904,75 @@ fun AlarmEditScreen(
                             ),
                             onClick = { showRepeatSheet = true }
                         )
+
+                        if (supportsAdvanceNotifyForRepeat(repeatMode)) {
+                            GroupDivider()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "提前提醒",
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                    Text(
+                                        text = AdvanceNotifyHelper.summaryText(advanceDays),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                AdvanceDaysChipRow(
+                                    selectedDays = advanceDays,
+                                    onToggleDay = { day ->
+                                        advanceDays = if (day in advanceDays) {
+                                            advanceDays - day
+                                        } else {
+                                            advanceDays + day
+                                        }
+                                    },
+                                    onClear = { advanceDays = emptySet() },
+                                    modifier = Modifier.padding(top = 10.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (!overrideOnly) {
+                        GroupDivider()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = "提醒方式",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            AlertPolicyChipRow(
+                                selected = alertPolicy,
+                                onSelected = {
+                                    alertPolicy = it
+                                    alertPolicyTouched = true
+                                },
+                                modifier = Modifier.padding(top = 10.dp)
+                            )
+                            Text(
+                                text = if (alertPolicy == AlertPolicy.WAKE_ALARM) {
+                                    "强提醒：全屏弹窗并持续响铃，适合起床和重要节点"
+                                } else {
+                                    "轻提醒：弹出通知横幅，不霸屏不持续响铃，适合生日与缴费"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -838,14 +1011,26 @@ fun AlarmEditScreen(
                         Text(
                             text = "高级设置",
                             style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.weight(1f)
+                            maxLines = 1,
+                            softWrap = false
                         )
+                        val ringtoneTitle = remember(ringtone, alertPolicy) {
+                            if (alertPolicy == AlertPolicy.QUIET_REMINDER) {
+                                "系统通知音"
+                            } else {
+                                AlarmRingtoneHelper.resolveDisplayName(context, ringtone)
+                            }
+                        }
                         Text(
-                            text = advancedSummary(note, vibrate, snoozeMinutes),
+                            text = advancedSummary(ringtoneTitle, note, vibrate, snoozeMinutes),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(start = 12.dp)
                         )
                         Icon(
                             imageVector = if (advancedExpanded) {
@@ -860,12 +1045,67 @@ fun AlarmEditScreen(
                     }
 
                     AnimatedVisibility(visible = advancedExpanded) {
+                        val ringtoneLabel = remember(ringtone, alertPolicy) {
+                            if (alertPolicy == AlertPolicy.QUIET_REMINDER) {
+                                "系统通知音"
+                            } else {
+                                AlarmRingtoneHelper.resolveDisplayName(context, ringtone)
+                            }
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
                         ) {
                             GroupDivider()
+                            if (!overrideOnly) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(enabled = alertPolicy == AlertPolicy.WAKE_ALARM) {
+                                            openRingtonePicker()
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "铃声",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = if (alertPolicy == AlertPolicy.WAKE_ALARM) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                        if (alertPolicy == AlertPolicy.QUIET_REMINDER) {
+                                            Text(
+                                                text = "轻提醒使用系统通知提示音，切换强提醒可自定义铃声",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(top = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = ringtoneLabel,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 12.dp)
+                                    )
+                                    if (alertPolicy == AlertPolicy.WAKE_ALARM) {
+                                        Icon(
+                                            imageVector = Icons.Default.ChevronRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(start = 4.dp)
+                                        )
+                                    }
+                                }
+                                GroupDivider()
+                            }
                             OutlinedTextField(
                                 value = note,
                                 onValueChange = { note = it },
@@ -1188,6 +1428,62 @@ private fun SnoozeChipRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AlertPolicyChipRow(
+    selected: AlertPolicy,
+    onSelected: (AlertPolicy) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = selected == AlertPolicy.WAKE_ALARM,
+            onClick = { onSelected(AlertPolicy.WAKE_ALARM) },
+            label = { Text("强提醒") }
+        )
+        FilterChip(
+            selected = selected == AlertPolicy.QUIET_REMINDER,
+            onClick = { onSelected(AlertPolicy.QUIET_REMINDER) },
+            label = { Text("轻提醒") }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdvanceDaysChipRow(
+    selectedDays: Set<Int>,
+    onToggleDay: (Int) -> Unit,
+    onClear: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilterChip(
+            selected = selectedDays.isEmpty(),
+            onClick = onClear,
+            label = { Text("不提前") }
+        )
+        AdvanceNotifyHelper.SUPPORTED_DAYS.forEach { day ->
+            FilterChip(
+                selected = day in selectedDays,
+                onClick = { onToggleDay(day) },
+                label = { Text("提前 $day 天") }
+            )
+        }
+    }
+}
+
+private fun supportsAdvanceNotifyForRepeat(repeatMode: RepeatMode): Boolean =
+    repeatMode == RepeatMode.ONCE || repeatMode == RepeatMode.MONTHLY || repeatMode == RepeatMode.YEARLY
+
 @Composable
 private fun RepeatIntervalControl(value: Int, unit: String, onChange: (Int) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1415,14 +1711,20 @@ private fun repeatRowValue(
 }
 
 private fun advancedSummary(
+    ringtoneLabel: String,
     note: String,
     vibrate: Boolean,
     snoozeMinutes: Int
 ): String {
-    val noteSummary = if (note.isBlank()) "无备注" else "有备注"
     val vibrateSummary = if (vibrate) "震动开" else "震动关"
-    val snoozeSummary = if (snoozeMinutes == 0) "不贪睡" else "$snoozeMinutes 分钟"
-    return "$noteSummary · $vibrateSummary · $snoozeSummary"
+    val snoozeSummary = if (snoozeMinutes == 0) "不贪睡" else "${snoozeMinutes}分"
+    val parts = buildList {
+        add(ringtoneLabel)
+        add(vibrateSummary)
+        add(snoozeSummary)
+        if (note.isNotBlank()) add("有备注")
+    }
+    return parts.joinToString(" · ")
 }
 
 private fun templateTitleHint(templateId: String?, sourceType: AlarmType): String = when (templateId) {
@@ -1582,6 +1884,9 @@ private fun buildAlarmForSave(
     weekBits: Int,
     lunar: Boolean,
     vibrate: Boolean,
+    alertPolicy: AlertPolicy,
+    ringtone: String?,
+    advanceDays: Set<Int>,
     snoozeMinutes: Int,
     scheduleMode: ScheduleMode,
     intervalMonths: Int,
@@ -1628,14 +1933,19 @@ private fun buildAlarmForSave(
         } else {
             CalendarType.SOLAR
         },
+        advanceNotifyDays = if (AdvanceNotifyHelper.supportsAdvanceNotify(resolvedType)) {
+            AdvanceNotifyHelper.formatDays(advanceDays)
+        } else {
+            null
+        },
         vibrate = vibrate,
-        ringtone = null,
+        ringtone = ringtone,
         snoozeMinutes = snoozeMinutes,
         label = label,
         color = label?.let { labelColorHex(it) },
         startDate = if (repeatMode == RepeatMode.ONCE) null else startOfDay(triggerDate),
         scheduleMode = effectiveScheduleMode,
-        alertPolicy = defaultAlertPolicy(resolvedType, selectedTemplateId),
+        alertPolicy = alertPolicy,
         timeAnchorMode = defaultTimeAnchorMode(resolvedType),
         intervalMonths = effectiveIntervalMonths,
         intervalYears = effectiveIntervalYears,
