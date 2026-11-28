@@ -317,6 +317,7 @@ object SmsFinanceParser {
                     ?: YearMonth.from(dueDate?.minusMonths(1) ?: smsDate).toString()
                 val minPayCents = MIN_PAY_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
                 val isRemainingOnly = body.contains("还需还款") || body.contains("剩余未还") || body.contains("未还金额")
+                val statementDay = CreditCardCycleCalculator.extractStatementDayFromText(body)
                 val dedupKey = "bill|${BillCategory.CREDIT_CARD.code}|$institution|${cardLast4.orEmpty()}|$billMonth"
                 val bill = ParsedFinanceBill(
                     dedupKey = dedupKey,
@@ -331,7 +332,8 @@ object SmsFinanceParser {
                     billMonth = billMonth,
                     source = FinanceDataSource.SMS,
                     rawSnippet = snippet,
-                    isRemainingUpdateOnly = isRemainingOnly
+                    isRemainingUpdateOnly = isRemainingOnly,
+                    statementDay = statementDay
                 )
                 val summaryTx = if (!isRemainingOnly || body.contains("本期账单")) {
                     ParsedFinanceTx(

@@ -102,6 +102,8 @@ import com.smartclock.domain.model.SmsTransaction
 import com.smartclock.domain.model.SmsTxType
 import com.smartclock.domain.model.formatMoney
 import com.smartclock.domain.model.formatYuan
+import com.smartclock.util.CreditCardCycleAdvice
+import com.smartclock.util.CreditCardProfile
 import kotlinx.coroutines.flow.collectLatest
 import java.time.Instant
 import java.time.LocalDate
@@ -136,6 +138,9 @@ fun SmsFinanceScreen(
     var expandedBank by rememberSaveable { mutableStateOf<String?>(null) }
     var detailBillId by rememberSaveable { mutableStateOf<Long?>(null) }
     var feeTargetBank by rememberSaveable { mutableStateOf<String?>(null) }
+    var showCardCycleSheet by rememberSaveable { mutableStateOf(false) }
+    var editingCardProfile by remember { mutableStateOf<CreditCardProfile?>(null) }
+    var showAddCardDialog by rememberSaveable { mutableStateOf(false) }
 
     var hasSmsPermission by remember {
         mutableStateOf(
@@ -266,6 +271,13 @@ fun SmsFinanceScreen(
                                     }
                                 )
                                 DropdownMenuItem(
+                                    text = { Text("今日刷卡排行与账单日校准") },
+                                    onClick = {
+                                        showMenu = false
+                                        showCardCycleSheet = true
+                                    }
+                                )
+                                DropdownMenuItem(
                                     text = { Text("邮箱收取与每日定时设置") },
                                     onClick = {
                                         showMenu = false
@@ -321,6 +333,14 @@ fun SmsFinanceScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 )
 
+                if (state.cardCycleAdvices.isNotEmpty()) {
+                    BestSwipeCardHero(
+                        advices = state.cardCycleAdvices,
+                        onClickOpenSheet = { showCardCycleSheet = true },
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                    )
+                }
+
                 when (activeTab) {
                     FinanceTab.BILLS -> BillsTabContent(
                         state = state,
@@ -347,6 +367,7 @@ fun SmsFinanceScreen(
                             expandedBank = if (expandedBank == bank) null else bank
                         },
                         onEditFeeTarget = { bank -> feeTargetBank = bank },
+                        onCalibrateCard = { profile -> editingCardProfile = profile },
                         onSelectMode = { mode ->
                             expandedBank = null
                             vm.selectAnalyticsMode(mode)
@@ -388,6 +409,38 @@ fun SmsFinanceScreen(
             onSelect = { target ->
                 vm.setBankFeeTarget(bank, target)
                 feeTargetBank = null
+            }
+        )
+    }
+
+    if (showCardCycleSheet) {
+        CreditCardCycleSheet(
+            advices = state.cardCycleAdvices,
+            hiddenProfiles = state.hiddenCardProfiles,
+            sortMode = state.cardCycleSortMode,
+            feeProgressMap = state.bankFeeProgressMap,
+            onSelectSortMode = vm::selectCardCycleSortMode,
+            onCalibrateCard = { profile -> editingCardProfile = profile },
+            onAddCard = { showAddCardDialog = true },
+            onRestoreHiddenCard = { bank -> vm.setCreditCardHidden(bank, false) },
+            onDismiss = { showCardCycleSheet = false }
+        )
+    }
+
+    if (editingCardProfile != null || showAddCardDialog) {
+        CreditCardProfileEditDialog(
+            initial = editingCardProfile,
+            onDismiss = {
+                editingCardProfile = null
+                showAddCardDialog = false
+            },
+            onSave = { bank, last4, stmtDay, dueDay ->
+                vm.saveCreditCardProfile(bank, last4, stmtDay, dueDay)
+            },
+            onHide = if (editingCardProfile != null) {
+                { bank -> vm.setCreditCardHidden(bank, true) }
+            } else {
+                null
             }
         )
     }
@@ -1220,6 +1273,7 @@ private fun AnalyticsTabContent(
     expandedBank: String?,
     onToggleBank: (String) -> Unit,
     onEditFeeTarget: (String) -> Unit,
+    onCalibrateCard: (CreditCardProfile) -> Unit,
     onSelectMode: (SmsTxType) -> Unit,
     onStepMonth: (Int) -> Unit,
     onSelectMonth: (String?) -> Unit,
@@ -1233,6 +1287,9 @@ private fun AnalyticsTabContent(
     }
     val txsByBank = remember(state.periodTransactions) {
         state.periodTransactions.groupBy { it.bankName }
+    }
+    val adviceByBank = remember(state.cardCycleAdvices) {
+        state.cardCycleAdvices.associateBy { it.bankName }
     }
 
     LazyColumn(
@@ -1356,16 +1413,19 @@ private fun AnalyticsTabContent(
             }
         } else {
             items(state.bankSummaries, key = { "bank_${it.bankName}" }) { bank ->
+                val cycleAdvice = adviceByBank[bank.bankName]
                 BankSpendCard(
                     summary = bank,
                     mode = state.analyticsMode,
                     feeProgress = state.bankFeeProgressMap[bank.bankName],
+                    cycleAdvice = cycleAdvice,
                     totalPeriodCents = state.periodTotalCents.coerceAtLeast(1L),
                     maxBankCents = maxBankCents,
                     expanded = expandedBank == bank.bankName,
                     transactions = txsByBank[bank.bankName].orEmpty(),
                     onClick = { onToggleBank(bank.bankName) },
-                    onEditFeeTarget = { onEditFeeTarget(bank.bankName) }
+                    onEditFeeTarget = { onEditFeeTarget(bank.bankName) },
+                    onCalibrateCycle = cycleAdvice?.let { advice -> { onCalibrateCard(advice.profile) } }
                 )
             }
         }
@@ -1745,12 +1805,14 @@ private fun BankSpendCard(
     summary: BankSpendSummary,
     mode: SmsTxType,
     feeProgress: BankFeeProgressUi?,
+    cycleAdvice: CreditCardCycleAdvice?,
     totalPeriodCents: Long,
     maxBankCents: Long,
     expanded: Boolean,
     transactions: List<SmsTransaction>,
     onClick: () -> Unit,
-    onEditFeeTarget: () -> Unit
+    onEditFeeTarget: () -> Unit,
+    onCalibrateCycle: (() -> Unit)?
 ) {
     val unit = if (mode == SmsTxType.SPEND) "笔" else "期"
     val sharePct = remember(summary.totalCents, totalPeriodCents) {
@@ -1900,6 +1962,38 @@ private fun BankSpendCard(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
+            }
+
+            if (cycleAdvice != null && onCalibrateCycle != null) {
+                val cycleAccent = if (cycleAdvice.isStatementDayToday) Color(0xFFB4690E) else Color(0xFF0E8A5F)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onCalibrateCycle)
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (cycleAdvice.isStatementDayToday) {
+                            "账单日 ${cycleAdvice.profile.statementDay}日 · 今日出账 · 明日刷约${cycleAdvice.estimatedGracePeriodDays}天"
+                        } else {
+                            "账单日 ${cycleAdvice.profile.statementDay}日 · 刚过${cycleAdvice.daysSinceStatement}天 · 免息约${cycleAdvice.estimatedGracePeriodDays}天"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cycleAccent,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "校准",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
             AnimatedVisibility(visible = expanded && transactions.isNotEmpty()) {

@@ -36,7 +36,8 @@ data class ParsedFinanceBill(
     val paidReason: String? = null,
     val rawSnippet: String,
     val isRemainingUpdateOnly: Boolean = false,
-    val reconcileTrail: String? = null
+    val reconcileTrail: String? = null,
+    val statementDay: Int? = null
 )
 
 data class ParsedFinanceTx(
@@ -423,6 +424,7 @@ object FinanceCrossSourceMerger {
         var paidCents: Long = initial.paidCents
         var paidReason: String? = initial.paidReason
         var rawSnippet: String = initial.rawSnippet
+        var statementDay: Int? = initial.statementDay
         var repaymentCount: Int = 0
         var lastRepaymentTime: Long = 0L
         private val trailEntries = mutableListOf<String>()
@@ -448,6 +450,7 @@ object FinanceCrossSourceMerger {
             itemTitle = itemTitle ?: incoming.itemTitle
             minPayCents = incoming.minPayCents ?: minPayCents
             dueDate = incoming.dueDate ?: dueDate
+            statementDay = statementDay ?: incoming.statementDay
             if (incoming.sourceDate >= sourceDate) {
                 sourceId = incoming.sourceId
                 sourceDate = incoming.sourceDate
@@ -494,7 +497,8 @@ object FinanceCrossSourceMerger {
             paidCents = paidCents,
             paidReason = paidReason,
             rawSnippet = rawSnippet,
-            reconcileTrail = trailEntries.joinToString("\n")
+            reconcileTrail = trailEntries.joinToString("\n"),
+            statementDay = statementDay
         )
     }
 }

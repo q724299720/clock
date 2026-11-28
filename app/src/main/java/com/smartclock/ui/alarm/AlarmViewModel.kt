@@ -15,6 +15,8 @@ import com.smartclock.domain.model.AlarmType
 import com.smartclock.domain.model.DeletedAlarmSnapshot
 import com.smartclock.domain.model.SmsBill
 import com.smartclock.service.AlarmScheduler
+import com.smartclock.util.CardCycleSortMode
+import com.smartclock.util.CreditCardCycleAdvice
 import com.smartclock.util.ReminderScheduleResolver
 import com.smartclock.util.TimeFormat
 import com.smartclock.widget.WidgetUpdater
@@ -77,6 +79,11 @@ class AlarmViewModel @Inject constructor(
         smsFinanceRepository.observeAllBills()
             .map { list -> list.filter { !it.isPaid && !it.isDismissed } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bestSwipeCard: StateFlow<CreditCardCycleAdvice?> =
+        smsFinanceRepository.observeCreditCardCycleAdvices(CardCycleSortMode.SHORTEST_SINCE_STATEMENT)
+            .map { it.firstOrNull() }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val countdownRuntime =
         countdownStore.runtimeFlow

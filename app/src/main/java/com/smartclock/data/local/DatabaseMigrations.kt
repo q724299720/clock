@@ -270,4 +270,23 @@ object DatabaseMigrations {
             )
         }
     }
+
+    val MIGRATION_8_9 = object : Migration(8, 9) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS credit_card_profiles (
+                    bankName TEXT PRIMARY KEY NOT NULL,
+                    cardLast4 TEXT,
+                    statementDay INTEGER NOT NULL,
+                    dueDay INTEGER,
+                    graceDays INTEGER,
+                    isManual INTEGER NOT NULL,
+                    hidden INTEGER NOT NULL,
+                    updatedAt INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+    }
 }

@@ -203,4 +203,21 @@ interface SmsFinanceDao {
         """
     )
     fun observeBankTotalsForYear(yearPrefix: String): Flow<List<BankSpendRow>>
+
+    // --- Credit Card Billing-Day Profiles ---
+
+    @Query("SELECT * FROM credit_card_profiles ORDER BY bankName ASC")
+    fun observeCreditCardProfiles(): Flow<List<CreditCardProfileEntity>>
+
+    @Query("SELECT * FROM credit_card_profiles")
+    suspend fun getCreditCardProfiles(): List<CreditCardProfileEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCreditCardProfile(profile: CreditCardProfileEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCreditCardProfiles(profiles: List<CreditCardProfileEntity>)
+
+    @Query("DELETE FROM credit_card_profiles WHERE bankName = :bankName")
+    suspend fun deleteCreditCardProfile(bankName: String)
 }

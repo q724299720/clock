@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -67,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -159,6 +161,7 @@ fun ReminderInboxScreen(
 ) {
     val alarms by vm.alarms.collectAsStateWithLifecycle()
     val unpaidBills by vm.unpaidBills.collectAsStateWithLifecycle()
+    val bestSwipeCard by vm.bestSwipeCard.collectAsStateWithLifecycle()
     val countdownRuntime by vm.countdownRuntime.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -175,6 +178,7 @@ fun ReminderInboxScreen(
     var showClearPastDialog by rememberSaveable { mutableStateOf(false) }
     var showQuickSheet by rememberSaveable { mutableStateOf(false) }
     var billBannerDismissed by rememberSaveable { mutableStateOf(false) }
+    var bestCardBannerDismissed by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val now by produceState(
         initialValue = System.currentTimeMillis(),
@@ -415,6 +419,60 @@ fun ReminderInboxScreen(
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "收起账单条",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            val topSwipeCard = bestSwipeCard
+            if (!bestCardBannerDismissed && !selectionMode && topSwipeCard != null && timeFilter != ReminderTimeFilter.PAST) {
+                val cardAccent = if (topSwipeCard.isStatementDayToday) Color(0xFFB4690E) else Color(0xFF0E8A5F)
+                val showBillAbove = !billBannerDismissed && nearDueBills.isNotEmpty()
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = if (showBillAbove) 8.dp else 12.dp)
+                        .clickable(onClick = onOpenSmsFinance),
+                    shape = RoundedCornerShape(16.dp),
+                    color = cardAccent.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, cardAccent.copy(alpha = 0.24f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CreditCard,
+                            contentDescription = null,
+                            tint = cardAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (topSwipeCard.isStatementDayToday) {
+                                "首选刷卡：${topSwipeCard.bankName} 今日账单日 · 明日刷约${topSwipeCard.estimatedGracePeriodDays}天 ›"
+                            } else {
+                                "首选刷卡：${topSwipeCard.bankName} · 刚过${topSwipeCard.daysSinceStatement}天 · 免息${topSwipeCard.estimatedGracePeriodDays}天 ›"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = cardAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { bestCardBannerDismissed = true },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "收起刷卡推荐",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp)
                             )

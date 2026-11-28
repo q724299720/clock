@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
 import com.smartclock.data.local.BankFeeTargetEntity
 import com.smartclock.data.local.BankSpendRow
+import com.smartclock.data.local.CreditCardProfileEntity
 import com.smartclock.data.local.EmailAccountEntity
 import com.smartclock.data.local.FinanceBlockedSourceEntity
 import com.smartclock.data.local.ImapEmailClient
@@ -35,6 +36,10 @@ import com.smartclock.domain.model.SmsTxType
 import com.smartclock.domain.model.formatMoney
 import com.smartclock.service.AlarmScheduler
 import com.smartclock.util.BillReminderScheduleCalculator
+import com.smartclock.util.CardCycleSortMode
+import com.smartclock.util.CreditCardCycleAdvice
+import com.smartclock.util.CreditCardCycleCalculator
+import com.smartclock.util.CreditCardProfile
 import com.smartclock.util.CryptoUtil
 import com.smartclock.util.EmailFinanceParser
 import com.smartclock.util.FinanceCrossSourceMerger
@@ -47,6 +52,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -183,6 +189,78 @@ class SmsFinanceRepository @Inject constructor(
         dao.observeAllTransactions(txType.code).map { list ->
             list.map { it.toDomain() }
         }
+
+    // --- Credit Card Billing-Day Profiles & Best-Card-Today Ranking ---
+
+    fun observeCreditCardProfiles(): Flow<List<CreditCardProfile>> =
+        dao.observeCreditCardProfiles().map { list -> list.map { it.toDomain() } }
+
+    fun observeCreditCardCycleAdvices(
+        sortMode: CardCycleSortMode = CardCycleSortMode.SHORTEST_SINCE_STATEMENT
+    ): Flow<List<CreditCardCycleAdvice>> = combine(
+        observeAllBills(),
+        observeCreditCardProfiles()
+    ) { bills, storedProfiles ->
+        val mergedProfiles = CreditCardCycleCalculator.inferProfilesFromBills(
+            bills = bills,
+            existingProfiles = storedProfiles
+        )
+        CreditCardCycleCalculator.rankForToday(
+            profiles = mergedProfiles,
+            today = LocalDate.now(),
+            sortMode = sortMode
+        )
+    }
+
+    suspend fun saveCreditCardProfile(
+        bankName: String,
+        cardLast4: String?,
+        statementDay: Int,
+        dueDay: Int?,
+        graceDays: Int?,
+        hidden: Boolean = false
+    ) {
+        val cleanBank = bankName.trim()
+        if (cleanBank.isBlank()) return
+        dao.upsertCreditCardProfile(
+            CreditCardProfileEntity(
+                bankName = cleanBank,
+                cardLast4 = cardLast4?.trim()?.takeIf { it.isNotBlank() },
+                statementDay = statementDay.coerceIn(1, 31),
+                dueDay = dueDay?.coerceIn(1, 31),
+                graceDays = graceDays?.coerceIn(12, 35),
+                isManual = 1,
+                hidden = if (hidden) 1 else 0,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun setCreditCardHidden(bankName: String, hidden: Boolean) {
+        val existing = dao.getCreditCardProfiles().firstOrNull { it.bankName == bankName }
+        if (existing != null) {
+            dao.upsertCreditCardProfile(
+                existing.copy(
+                    isManual = 1,
+                    hidden = if (hidden) 1 else 0,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        } else {
+            val allBills = dao.getAllBills().map { it.toDomain() }
+            val inferred = CreditCardCycleCalculator.inferProfilesFromBills(allBills, emptyList())
+                .firstOrNull { it.bankName == bankName }
+            if (inferred != null) {
+                dao.upsertCreditCardProfile(
+                    inferred.copy(isManual = true, hidden = hidden, updatedAt = System.currentTimeMillis()).toEntity()
+                )
+            }
+        }
+    }
+
+    suspend fun deleteCreditCardProfile(bankName: String) {
+        dao.deleteCreditCardProfile(bankName)
+    }
 
     // --- Email Account Management (100% local, Keystore AES-GCM encrypted) ---
 
@@ -424,6 +502,24 @@ class SmsFinanceRepository @Inject constructor(
 
             if (mergedEntities.isNotEmpty()) {
                 dao.upsertBills(mergedEntities)
+            }
+
+            // Refresh auto-inferred credit card billing-day profiles (never overwrites manually calibrated profiles)
+            val explicitStmtDays = merged.bills
+                .filter { it.category == BillCategory.CREDIT_CARD && it.statementDay != null }
+                .sortedByDescending { it.sourceDate }
+                .associate { it.institution to it.statementDay!! }
+            val allStoredBillsAfter = dao.getAllBills().map { it.toDomain() }
+            val existingProfiles = dao.getCreditCardProfiles().map { it.toDomain() }
+            val inferredProfiles = CreditCardCycleCalculator.inferProfilesFromBills(
+                bills = allStoredBillsAfter,
+                existingProfiles = existingProfiles,
+                explicitStatementDaysByBank = explicitStmtDays,
+                zoneId = zone,
+                nowMillis = now
+            )
+            if (inferredProfiles.isNotEmpty()) {
+                dao.upsertCreditCardProfiles(inferredProfiles.map { it.toEntity() })
             }
 
             dao.deleteAllTransactions()
@@ -827,4 +923,26 @@ private fun BankSpendRow.toDomain(): BankSpendSummary = BankSpendSummary(
     bankName = bankName,
     totalCents = totalCents,
     txCount = txCount
+)
+
+private fun CreditCardProfileEntity.toDomain(): CreditCardProfile = CreditCardProfile(
+    bankName = bankName,
+    cardLast4 = cardLast4,
+    statementDay = statementDay,
+    dueDay = dueDay,
+    graceDays = graceDays,
+    isManual = isManual == 1,
+    hidden = hidden == 1,
+    updatedAt = updatedAt
+)
+
+private fun CreditCardProfile.toEntity(): CreditCardProfileEntity = CreditCardProfileEntity(
+    bankName = bankName,
+    cardLast4 = cardLast4,
+    statementDay = statementDay,
+    dueDay = dueDay,
+    graceDays = graceDays,
+    isManual = if (isManual) 1 else 0,
+    hidden = if (hidden) 1 else 0,
+    updatedAt = updatedAt
 )

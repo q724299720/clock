@@ -16,6 +16,10 @@ import com.smartclock.domain.model.SmsBill
 import com.smartclock.domain.model.SmsTransaction
 import com.smartclock.domain.model.SmsTxType
 import com.smartclock.domain.model.approximateCnyCents
+import com.smartclock.util.CardCycleSortMode
+import com.smartclock.util.CreditCardCycleAdvice
+import com.smartclock.util.CreditCardCycleCalculator
+import com.smartclock.util.CreditCardProfile
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -110,7 +114,10 @@ data class SmsFinanceUiState(
     val previousMonthTotalCents: Long? = null,
     val annualInsight: AnnualSpendInsight = AnnualSpendInsight(),
     val bankFeeProgressMap: Map<String, BankFeeProgressUi> = emptyMap(),
-    val subscriptionOverview: SubscriptionCostOverview = SubscriptionCostOverview()
+    val subscriptionOverview: SubscriptionCostOverview = SubscriptionCostOverview(),
+    val cardCycleAdvices: List<CreditCardCycleAdvice> = emptyList(),
+    val hiddenCardProfiles: List<CreditCardProfile> = emptyList(),
+    val cardCycleSortMode: CardCycleSortMode = CardCycleSortMode.SHORTEST_SINCE_STATEMENT
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -127,6 +134,7 @@ class SmsFinanceViewModel @Inject constructor(
     private val _analyticsMode = MutableStateFlow(SmsTxType.SPEND)
     private val _selectedMonth = MutableStateFlow<String?>(YearMonth.now().toString())
     private val _monthUserPicked = MutableStateFlow(false)
+    private val _cardCycleSortMode = MutableStateFlow(CardCycleSortMode.SHORTEST_SINCE_STATEMENT)
     private val _emailTestState = MutableStateFlow(EmailTestState())
     val emailTestState: StateFlow<EmailTestState> = _emailTestState.asStateFlow()
 
@@ -255,11 +263,30 @@ class SmsFinanceViewModel @Inject constructor(
         AnalyticsSnapshot(mode, effectiveMonth, monthly, banks, txs)
     }
 
+    private val cardCycleFlow = combine(
+        financeRepo.observeAllBills(),
+        financeRepo.observeCreditCardProfiles(),
+        _cardCycleSortMode
+    ) { bills, storedProfiles, sortMode ->
+        val merged = CreditCardCycleCalculator.inferProfilesFromBills(
+            bills = bills,
+            existingProfiles = storedProfiles
+        )
+        val advices = CreditCardCycleCalculator.rankForToday(
+            profiles = merged,
+            today = LocalDate.now(),
+            sortMode = sortMode
+        )
+        val hidden = merged.filter { it.hidden }
+        CardCycleSnapshot(advices, hidden, sortMode)
+    }
+
     val uiState: StateFlow<SmsFinanceUiState> = combine(
         metaAndConfigFlow,
         billsSnapshotFlow,
-        analyticsFlow
-    ) { cfg, bills, analytics ->
+        analyticsFlow,
+        cardCycleFlow
+    ) { cfg, bills, analytics, cycles ->
         val recent12 = analytics.monthly.take(12)
         val months = analytics.monthly.map { it.txMonth }
         val totalCents = analytics.banks.sumOf { it.totalCents }
@@ -304,7 +331,10 @@ class SmsFinanceViewModel @Inject constructor(
             previousMonthTotalCents = prevMonthTotal,
             annualInsight = annualInsight,
             bankFeeProgressMap = cfg.feeMap,
-            subscriptionOverview = bills.subscriptionOverview
+            subscriptionOverview = bills.subscriptionOverview,
+            cardCycleAdvices = cycles.advices,
+            hiddenCardProfiles = cycles.hiddenProfiles,
+            cardCycleSortMode = cycles.sortMode
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SmsFinanceUiState())
 
@@ -336,6 +366,41 @@ class SmsFinanceViewModel @Inject constructor(
 
     fun selectCategory(category: BillCategory?) {
         _selectedCategory.value = category
+    }
+
+    fun selectCardCycleSortMode(mode: CardCycleSortMode) {
+        _cardCycleSortMode.value = mode
+    }
+
+    fun saveCreditCardProfile(
+        bankName: String,
+        cardLast4: String?,
+        statementDay: Int,
+        dueDay: Int?
+    ) {
+        viewModelScope.launch {
+            financeRepo.saveCreditCardProfile(
+                bankName = bankName,
+                cardLast4 = cardLast4,
+                statementDay = statementDay,
+                dueDay = dueDay,
+                graceDays = null,
+                hidden = false
+            )
+            _events.emit(FinanceUiEvent.Toast("已保存「$bankName」账单日（每月${statementDay}日）"))
+        }
+    }
+
+    fun setCreditCardHidden(bankName: String, hidden: Boolean) {
+        viewModelScope.launch {
+            financeRepo.setCreditCardHidden(bankName, hidden)
+            _events.emit(
+                FinanceUiEvent.Toast(
+                    if (hidden) "已隐藏「$bankName」，不再参与今日刷卡推荐"
+                    else "已恢复显示「$bankName」"
+                )
+            )
+        }
     }
 
     fun selectAnalyticsMode(mode: SmsTxType) {
@@ -626,5 +691,11 @@ class SmsFinanceViewModel @Inject constructor(
         val monthly: List<MonthlySpendSummary>,
         val banks: List<BankSpendSummary>,
         val txs: List<SmsTransaction>
+    )
+
+    private data class CardCycleSnapshot(
+        val advices: List<CreditCardCycleAdvice>,
+        val hiddenProfiles: List<CreditCardProfile>,
+        val sortMode: CardCycleSortMode
     )
 }

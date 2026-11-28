@@ -347,6 +347,7 @@ object EmailFinanceParser {
 
         val billMonth = extractStatementMonth(email.subject, plainText, emailDate, dueDate)
             ?: YearMonth.from(dueDate?.minusMonths(1) ?: emailDate).toString()
+        val statementDay = CreditCardCycleCalculator.extractStatementDayFromText(plainText)
 
         if (amountCents > 0L && dueDate != null) {
             outBills += ParsedFinanceBill(
@@ -362,7 +363,8 @@ object EmailFinanceParser {
                 billMonth = billMonth,
                 currency = "CNY",
                 source = FinanceDataSource.EMAIL,
-                rawSnippet = sanitizeSnippet("${email.subject} · 应还${String.format(Locale.US, "%.2f", amountCents / 100.0)}元")
+                rawSnippet = sanitizeSnippet("${email.subject} · 应还${String.format(Locale.US, "%.2f", amountCents / 100.0)}元"),
+                statementDay = statementDay
             )
             outTxs += ParsedFinanceTx(
                 dedupKey = "bill_sum|$bankName|${cardLast4.orEmpty()}|$billMonth",
