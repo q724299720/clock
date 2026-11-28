@@ -446,6 +446,11 @@ class SmsFinanceRepository @Inject constructor(
         if (due != null) {
             return !due.isBefore(today)
         }
+        // Only auto-create immediate urgent reminders for utility/telecom low-balance/arrears SMS;
+        // email renewals/memberships must have an explicit future due date to avoid noisy false alarms.
+        if (bill.category == BillCategory.MEMBERSHIP || bill.category == BillCategory.DOMAIN_CLOUD) {
+            return false
+        }
         val receivedDate = Instant.ofEpochMilli(bill.smsDate).atZone(zone).toLocalDate()
         return !receivedDate.isBefore(today.minusDays(7))
     }

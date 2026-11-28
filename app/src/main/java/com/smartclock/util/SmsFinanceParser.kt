@@ -134,6 +134,14 @@ object SmsFinanceParser {
         "借记卡[^。\\n]{0,30}?(?:网上支付支取|手机银行支取(?:\\([^)]*\\))?|快捷支付支取|支取)(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
     )
 
+    private val BANK_ACCOUNT_OUTFLOW_REGEX = Regex(
+        "(?:您尾号\\d{4}账户|您账户\\d{4})[^。\\n]{0,40}?(?:完成支付宝交易|完成转支交易|完成微信交易|完成跨行支付|完成转账交易|支出)[^0-9\\-\\n]{0,12}?-?([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
+    )
+
+    private val RECHARGE_SUCCESS_REGEX = Regex(
+        "(?:已成功充值|充值成功|交费成功|缴费成功)[^0-9\\n]{0,10}?(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
+    )
+
     private val PAID_OFF_PATTERNS = listOf(
         "本期账单已还清",
         "本期人民币账单已还清",
@@ -263,10 +271,29 @@ object SmsFinanceParser {
             }
         }
 
-        // 4. Cross-bank debit card outflow (for L3 conservative exact-amount matching, e.g. BOC debit 1579)
-        if (body.contains("借记卡") && body.contains("支取") && !body.contains("短信通知服务费")) {
-            val amt = DEBIT_OUTFLOW_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
-            if (amt != null && amt >= 5_000L) {
+        // 4. Recharge / utility payment success (e.g. China Telecom "您已成功充值50.0元")
+        RECHARGE_SUCCESS_REGEX.find(body)?.let { match ->
+            val amt = parseAmountCents(match.groupValues[1]) ?: 0L
+            return SmsParseOutcome(
+                repayment = ParsedRepaymentEvent(
+                    institution = institution,
+                    cardLast4 = cardLast4,
+                    amountCents = amt,
+                    eventTime = sms.dateMillis,
+                    kind = RepaymentKind.EXPLICIT_PAID_OFF,
+                    sourceLabel = "已充值/缴费核销"
+                )
+            )
+        }
+
+        // 5. Cross-bank debit card / account outflow (for L3 exact-amount & partial-tail matching,
+        // e.g. BOC debit 1579 or ABC account 5772 Alipay "-37.73")
+        if ((body.contains("借记卡") && body.contains("支取") && !body.contains("短信通知服务费")) ||
+            (!body.contains("信用卡") && (body.contains("完成支付宝交易人民币-") || body.contains("完成转支交易人民币-") || body.contains("完成微信交易人民币-") || body.contains("完成转账交易人民币-")))
+        ) {
+            val amt = (DEBIT_OUTFLOW_REGEX.find(body) ?: BANK_ACCOUNT_OUTFLOW_REGEX.find(body))
+                ?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
+            if (amt != null && amt >= 100L) {
                 return SmsParseOutcome(
                     repayment = ParsedRepaymentEvent(
                         institution = null,

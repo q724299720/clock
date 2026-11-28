@@ -55,7 +55,10 @@ object EmailFinanceParser {
         "verification code", "verify your email", "confirm your email",
         "password reset", "sign-in", "new sign in", "security alert",
         "newsletter", "digest", "webinar", "black friday", "% off", "promo code",
-        "special offer", "flash sale", "tracking number", "shipped", "delivered"
+        "special offer", "flash sale", "tracking number", "shipped", "delivered",
+        "search console", "indexing", "coverage issue", "new issue detected",
+        "core web vitals", "page indexing", "sitemap", "analytics",
+        "policy update", "terms of service", "privacy policy", "welcome to"
     )
 
     private val KNOWN_BANK_DOMAINS = mapOf(
@@ -182,9 +185,10 @@ object EmailFinanceParser {
 
     fun isCandidateHeader(fromAddress: String, fromName: String, subject: String): Boolean {
         val subjLower = subject.lowercase(Locale.US)
+        val fromLower = fromAddress.lowercase(Locale.US)
+        if (fromLower.contains("sc-noreply@") || fromLower.contains("search-console")) return false
         if (EXCLUDED_SUBJECT_KEYWORDS.any { subjLower.contains(it) }) return false
 
-        val fromLower = fromAddress.lowercase(Locale.US)
         val combined = "$subjLower ${fromName.lowercase(Locale.US)}"
         if (CANDIDATE_SUBJECT_KEYWORDS.any { combined.contains(it) }) return true
 

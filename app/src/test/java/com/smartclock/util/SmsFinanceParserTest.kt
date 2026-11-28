@@ -141,6 +141,20 @@ class SmsFinanceParserTest {
             zone
         )
         assertTrue(fullResult.bills.first().isPaid)
+
+        // Real-world case: 2 minutes later ABC debit account 5772 pays exact remaining -37.73 via Alipay!
+        val abcTailDebit = RawSmsMessage(
+            id = 205L,
+            address = "95599",
+            body = "【中国农业银行】您尾号5772账户11月22日14:27向张三完成支付宝交易人民币-37.73，余额3139.18，详见掌银。",
+            dateMillis = millis(2026, 11, 22, 14, 27)
+        )
+        val abcTailResult = SmsFinanceParser.parseBatch(
+            listOf(billSms, unpaidReminderSms, partialRepaySms, abcTailDebit),
+            zone
+        )
+        assertTrue(abcTailResult.bills.first().isPaid)
+        assertEquals("多笔累计+借记卡尾款核销", abcTailResult.bills.first().paidReason)
     }
 
     @Test

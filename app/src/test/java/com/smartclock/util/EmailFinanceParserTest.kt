@@ -136,5 +136,6 @@ class EmailFinanceParserTest {
         assertEquals(1, result.repayments.size)
         assertEquals(14752L, result.repayments.first().amountCents)
         assertFalse(EmailFinanceParser.isCandidateHeader("promo@shop.com", "Shop", "Black Friday 50% OFF"))
+        assertFalse(EmailFinanceParser.isCandidateHeader("sc-noreply@google.com", "Google Search Console", "New indexing issue detected for imagetolocation.com"))
     }
 }

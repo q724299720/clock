@@ -115,9 +115,9 @@ object FinanceCrossSourceMerger {
             applySameInstitutionRepayment(billsList, event, zoneId)
         }
 
-        // Pass 2: L3 (conservative cross-bank debit exact-amount matching)
+        // Pass 2: L3 (conservative cross-bank debit exact-amount matching + partial-tail matching)
         val debits = allRepayments
-            .filter { it.kind == RepaymentKind.CROSS_BANK_DEBIT && it.amountCents >= L3_MIN_AMOUNT_CENTS }
+            .filter { it.kind == RepaymentKind.CROSS_BANK_DEBIT && it.amountCents >= 100L }
             .toMutableList()
         if (debits.isNotEmpty()) {
             applyCrossBankDebitReconciliation(billsList, debits, zoneId)
@@ -177,6 +177,7 @@ object FinanceCrossSourceMerger {
 
             RepaymentKind.DIRECT_REPAYMENT -> {
                 val target = candidates.first()
+                target.lastRepaymentTime = maxOf(target.lastRepaymentTime, event.eventTime)
                 val explicitRemaining = event.remainingCents
                 if (explicitRemaining != null) {
                     target.repaymentCount++
@@ -230,14 +231,23 @@ object FinanceCrossSourceMerger {
                 !it.isPaid &&
                     it.currency == "CNY" &&
                     (it.category == BillCategory.CREDIT_CARD || it.category == BillCategory.LOAN) &&
-                    it.remainingCents >= L3_MIN_AMOUNT_CENTS
+                    it.remainingCents >= 100L
             }
-            .sortedBy { it.dueDate ?: LocalDate.MAX }
+            .sortedWith(
+                compareByDescending<MutableBill> { it.paidCents > 0L }
+                    .thenBy { it.dueDate ?: LocalDate.MAX }
+            )
 
         for (bill in targetBills) {
             val remaining = bill.remainingCents
+            // Conservative guard: full unpaid bills require >= 50 CNY;
+            // partially repaid bills (like Ningbo 6800 paid + 37.73 tail) allow exact match down to 1 CNY
+            // when remaining has non-round cents OR occurs near the partial repayment!
+            val isPartialTail = bill.paidCents > 0L
+            if (!isPartialTail && remaining < L3_MIN_AMOUNT_CENTS) continue
+
             val windowStart = bill.sourceDate - ONE_DAY_MS
-            val windowEnd = (bill.dueDate?.plusDays(3)
+            val windowEnd = (bill.dueDate?.plusDays(5)
                 ?: Instant.ofEpochMilli(bill.sourceDate).atZone(zoneId).toLocalDate().plusDays(35))
                 .plusDays(1)
                 .atStartOfDay(zoneId)
@@ -246,17 +256,27 @@ object FinanceCrossSourceMerger {
 
             // 1) Exact single-debit match (to the exact cent)
             val exactIdx = debits.indices.firstOrNull { idx ->
-                idx !in usedIndices &&
-                    debits[idx].amountCents == remaining &&
-                    debits[idx].eventTime in windowStart..windowEnd
+                val d = debits[idx]
+                if (idx in usedIndices || d.amountCents != remaining) return@firstOrNull false
+                if (d.eventTime !in windowStart..windowEnd) return@firstOrNull false
+                if (isPartialTail && remaining < L3_MIN_AMOUNT_CENTS) {
+                    val hasNonRoundCents = remaining % 100L != 0L
+                    val nearPartialRepay = bill.lastRepaymentTime > 0L &&
+                        kotlin.math.abs(d.eventTime - bill.lastRepaymentTime) <= ONE_DAY_MS
+                    hasNonRoundCents || nearPartialRepay
+                } else {
+                    true
+                }
             }
             if (exactIdx != null) {
                 usedIndices += exactIdx
                 bill.isPaid = true
                 bill.paidCents = bill.amountCents
-                bill.paidReason = "借记卡同额支取核销"
+                bill.paidReason = if (isPartialTail) "多笔累计+借记卡尾款核销" else "借记卡同额支取核销"
                 continue
             }
+
+            if (remaining < L3_MIN_AMOUNT_CENTS) continue
 
             // 2) Same-day 2-transfer sum match (for split repayment from debit card)
             val eligibleIdx = debits.indices.filter { idx ->
@@ -385,6 +405,7 @@ object FinanceCrossSourceMerger {
         var paidReason: String? = initial.paidReason
         var rawSnippet: String = initial.rawSnippet
         var repaymentCount: Int = 0
+        var lastRepaymentTime: Long = 0L
 
         val remainingCents: Long
             get() = if (isPaid) 0L else (amountCents - paidCents).coerceAtLeast(0L)
