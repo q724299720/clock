@@ -39,6 +39,9 @@ interface DeletedAlarmDao {
     @Query("DELETE FROM deleted_alarms WHERE expiresAt <= :now")
     suspend fun deleteExpired(now: Long): Int
 
+    @Query("DELETE FROM deleted_alarms WHERE userId = :userId")
+    suspend fun deleteAllByUser(userId: Long): Int
+
     @Query("SELECT COUNT(*) FROM deleted_alarms WHERE userId = :userId")
     suspend fun countByUser(userId: Long): Int
 }

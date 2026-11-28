@@ -169,6 +169,7 @@ fun AlarmEditScreen(
     var triggerDate by remember { mutableLongStateOf(startOfDay(System.currentTimeMillis())) }
     var lunar by remember { mutableStateOf(false) }
     var vibrate by remember { mutableStateOf(true) }
+    var volumeFade by remember { mutableStateOf(false) }
     var alertPolicy by remember { mutableStateOf(defaultAlertPolicy(type, templateId)) }
     var alertPolicyTouched by remember(alarmId) { mutableStateOf(false) }
     var ringtone by remember { mutableStateOf<String?>(null) }
@@ -262,6 +263,7 @@ fun AlarmEditScreen(
             triggerDate = effectiveDateMillis
             lunar = false
             vibrate = true
+            volumeFade = false
             alertPolicy = defaultAlertPolicy(type, templateId)
             alertPolicyTouched = false
             ringtone = null
@@ -305,6 +307,7 @@ fun AlarmEditScreen(
             note = existingAlarm.note.orEmpty()
             label = existingAlarm.label
             vibrate = existingAlarm.vibrate
+            volumeFade = existingAlarm.volumeFade
             alertPolicy = existingAlarm.alertPolicy
             alertPolicyTouched = true
             ringtone = existingAlarm.ringtone
@@ -332,7 +335,7 @@ fun AlarmEditScreen(
                 durationMinutes = (it % 3600) / 60
                 durationSeconds = it % 60
             }
-            advancedExpanded = note.isNotBlank() || !vibrate || snoozeMinutes != 5 || ringtone != null
+            advancedExpanded = note.isNotBlank() || !vibrate || volumeFade || snoozeMinutes != 5 || ringtone != null
         }
         loaded = true
     }
@@ -359,6 +362,7 @@ fun AlarmEditScreen(
         triggerDate,
         lunar,
         vibrate,
+        volumeFade,
         alertPolicy,
         ringtone,
         advanceDays.sorted(),
@@ -449,6 +453,7 @@ fun AlarmEditScreen(
                     note = note.ifBlank { null },
                     durationSec = durationHours * 3600 + durationMinutes * 60 + durationSeconds,
                     vibrate = vibrate,
+                    volumeFade = volumeFade,
                     ringtone = ringtone,
                     snoozeMinutes = snoozeMinutes,
                     label = label,
@@ -479,6 +484,7 @@ fun AlarmEditScreen(
                         weekBits = weekBits,
                         lunar = lunar,
                         vibrate = vibrate,
+                        volumeFade = volumeFade,
                         alertPolicy = alertPolicy,
                         ringtone = ringtone,
                         advanceDays = advanceDays,
@@ -505,6 +511,7 @@ fun AlarmEditScreen(
                     weekBits = weekBits,
                     lunar = lunar,
                     vibrate = vibrate,
+                    volumeFade = volumeFade,
                     alertPolicy = alertPolicy,
                     ringtone = ringtone,
                     advanceDays = advanceDays,
@@ -596,6 +603,7 @@ fun AlarmEditScreen(
         weekBits,
         lunar,
         vibrate,
+        volumeFade,
         alertPolicy,
         ringtone,
         advanceDays,
@@ -621,6 +629,7 @@ fun AlarmEditScreen(
                 weekBits = weekBits,
                 lunar = lunar,
                 vibrate = vibrate,
+                volumeFade = volumeFade,
                 alertPolicy = alertPolicy,
                 ringtone = ringtone,
                 advanceDays = advanceDays,
@@ -1123,6 +1132,21 @@ fun AlarmEditScreen(
                                 onCheckedChange = { vibrate = it },
                                 modifier = Modifier.padding(top = 14.dp)
                             )
+
+                            if (!overrideOnly && alertPolicy == AlertPolicy.WAKE_ALARM) {
+                                SettingSwitchRow(
+                                    label = "音量渐强",
+                                    checked = volumeFade,
+                                    onCheckedChange = { volumeFade = it },
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                                Text(
+                                    text = "前 15 秒音量由轻到响，减少突然爆响",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                )
+                            }
 
                             Text(
                                 text = "贪睡时长",
@@ -1884,6 +1908,7 @@ private fun buildAlarmForSave(
     weekBits: Int,
     lunar: Boolean,
     vibrate: Boolean,
+    volumeFade: Boolean,
     alertPolicy: AlertPolicy,
     ringtone: String?,
     advanceDays: Set<Int>,
@@ -1939,6 +1964,7 @@ private fun buildAlarmForSave(
             null
         },
         vibrate = vibrate,
+        volumeFade = volumeFade,
         ringtone = ringtone,
         snoozeMinutes = snoozeMinutes,
         label = label,

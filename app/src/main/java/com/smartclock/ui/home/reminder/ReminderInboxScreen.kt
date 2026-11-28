@@ -24,9 +24,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuItem
@@ -112,6 +116,7 @@ internal data class ReminderRowUi(
     val subtitle: String,
     val typeLabel: String,
     val supportsNextActions: Boolean,
+    val isPast: Boolean,
     val isCountdown: Boolean,
     val isRunningCountdown: Boolean
 )
@@ -156,6 +161,8 @@ fun ReminderInboxScreen(
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<Long>()) }
     var revealedAlarmId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pastSectionExpanded by rememberSaveable { mutableStateOf(false) }
+    var showClearPastDialog by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val now by produceState(
         initialValue = System.currentTimeMillis(),
@@ -184,6 +191,9 @@ fun ReminderInboxScreen(
                     if (result == SnackbarResult.ActionPerformed) {
                         vm.restoreDeletedMany(event.trashIds)
                     }
+                }
+                is AlarmUiEvent.Message -> {
+                    snackbarHostState.showSnackbar(message = event.text)
                 }
             }
         }
@@ -245,6 +255,7 @@ fun ReminderInboxScreen(
     val handleToggle = remember<(Alarm, Boolean) -> Unit>(vm) { { alarm, enabled -> vm.toggle(alarm, enabled) } }
     val handleSkipToday = remember<(Alarm) -> Unit>(vm) { { alarm -> vm.skipToday(alarm) } }
     val handleEditNext = remember<(Long) -> Unit> { { alarmId -> currentOnEditNext(alarmId) } }
+    val handleReschedulePast = remember<(Alarm, Long) -> Unit>(vm) { { alarm, days -> vm.reschedulePastOnce(alarm, days) } }
     val handleDelete = remember<(Alarm) -> Unit>(vm) { { alarm -> vm.delete(alarm) } }
 
     LaunchedEffect(listState) {
@@ -340,6 +351,41 @@ fun ReminderInboxScreen(
                 }
             }
 
+            if (timeFilter == ReminderTimeFilter.PAST && !selectionMode && filteredAlarms.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "共 ${filteredAlarms.size} 条已过期提醒",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = { showClearPastDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteSweep,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("一键清空", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+
             if (selectionMode) {
                 SelectionActionBar(
                     count = selectedIds.size,
@@ -374,43 +420,78 @@ fun ReminderInboxScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     sections.forEach { section ->
+                        val isCollapsiblePast = section.key == "past" &&
+                            timeFilter == ReminderTimeFilter.ALL &&
+                            searchQuery.isBlank()
                         stickyHeader(
                             key = "${section.key}_header",
-                            contentType = "section_header"
+                            contentType = if (isCollapsiblePast) "past_section_header" else "section_header"
                         ) {
-                            ReminderSectionHeader(section.title)
+                            if (isCollapsiblePast) {
+                                CollapsiblePastSectionHeader(
+                                    count = section.items.size,
+                                    expanded = pastSectionExpanded,
+                                    onToggle = { pastSectionExpanded = !pastSectionExpanded }
+                                )
+                            } else {
+                                ReminderSectionHeader(section.title)
+                            }
                         }
-                        items(
-                            items = section.items,
-                            key = { it.alarm.id },
-                            contentType = { if (it.isRunningCountdown) "countdown_card" else "reminder_card" }
-                        ) { row ->
-                            val alarm = row.alarm
-                            ReminderCardCompact(
-                                row = row,
-                                now = now,
-                                countdownRuntime = if (row.isCountdown) {
-                                    countdownRuntime?.takeIf { it.alarmId == alarm.id }
-                                } else {
-                                    null
-                                },
-                                selectionMode = selectionMode,
-                                selected = if (selectionMode) alarm.id in selectedIds else false,
-                                isRevealed = revealedAlarmId == alarm.id,
-                                hasRevealedItem = hasRevealedItem,
-                                onRevealRequest = handleRevealRequest,
-                                onClick = handleItemClick,
-                                onLongPress = handleItemLongPress,
-                                onToggle = handleToggle,
-                                onSkipToday = handleSkipToday,
-                                onEditNext = handleEditNext,
-                                onDelete = handleDelete
-                            )
+                        if (!isCollapsiblePast || pastSectionExpanded) {
+                            items(
+                                items = section.items,
+                                key = { it.alarm.id },
+                                contentType = { if (it.isRunningCountdown) "countdown_card" else "reminder_card" }
+                            ) { row ->
+                                val alarm = row.alarm
+                                ReminderCardCompact(
+                                    row = row,
+                                    now = now,
+                                    countdownRuntime = if (row.isCountdown) {
+                                        countdownRuntime?.takeIf { it.alarmId == alarm.id }
+                                    } else {
+                                        null
+                                    },
+                                    selectionMode = selectionMode,
+                                    selected = if (selectionMode) alarm.id in selectedIds else false,
+                                    isRevealed = revealedAlarmId == alarm.id,
+                                    hasRevealedItem = hasRevealedItem,
+                                    onRevealRequest = handleRevealRequest,
+                                    onClick = handleItemClick,
+                                    onLongPress = handleItemLongPress,
+                                    onToggle = handleToggle,
+                                    onSkipToday = handleSkipToday,
+                                    onEditNext = handleEditNext,
+                                    onReschedulePast = handleReschedulePast,
+                                    onDelete = handleDelete
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showClearPastDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearPastDialog = false },
+            title = { Text("清空已过期提醒？") },
+            text = { Text("将删除这 ${filteredAlarms.size} 条已过期提醒，删除后仍可在「最近删除」中恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearPastDialog = false
+                    vm.deleteMany(filteredAlarms)
+                }) {
+                    Text("清空", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearPastDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 
     if (showTypeSheet) {
@@ -562,6 +643,51 @@ private fun SelectionActionBar(
 }
 
 @Composable
+private fun CollapsiblePastSectionHeader(
+    count: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "已过期（$count 条）",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = if (expanded) "收起" else "展开",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "收起已过期" else "展开已过期",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun ReminderSectionHeader(title: String) {
     Box(
         modifier = Modifier
@@ -629,6 +755,7 @@ private fun ReminderCardCompact(
     onLongPress: (Long) -> Unit = {},
     onSkipToday: (Alarm) -> Unit = {},
     onEditNext: (Long) -> Unit = {},
+    onReschedulePast: (Alarm, Long) -> Unit = { _, _ -> },
     onDelete: (Alarm) -> Unit = {},
     isRevealed: Boolean,
     hasRevealedItem: () -> Boolean,
@@ -853,6 +980,22 @@ private fun ReminderCardCompact(
                                             }
                                         )
                                     }
+                                    if (row.isPast && alarm.type == AlarmType.ONCE) {
+                                        DropdownMenuItem(
+                                            text = { Text("明天此时再提醒") },
+                                            onClick = {
+                                                showActionsMenu = false
+                                                onReschedulePast(alarm, 1L)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("下周此时再提醒") },
+                                            onClick = {
+                                                showActionsMenu = false
+                                                onReschedulePast(alarm, 7L)
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("删除") },
                                         onClick = {
@@ -1019,6 +1162,7 @@ private fun buildReminderRowUi(
         subtitle = reminderSubtitle(alarm, runtime, referenceTime, now, zone),
         typeLabel = alarmTypeLabel(alarm),
         supportsNextActions = alarm.type != AlarmType.ONCE && !isCountdown,
+        isPast = isPastAlarm(alarm, runtime, now),
         isCountdown = isCountdown,
         isRunningCountdown = isRunningCountdown
     )

@@ -65,6 +65,8 @@ class DeletedAlarmRepository @Inject constructor(
 
     suspend fun deleteExpired(now: Long = System.currentTimeMillis()): Int = dao.deleteExpired(now)
 
+    suspend fun clearAll(userId: Long): Int = dao.deleteAllByUser(userId)
+
     private fun toDomain(entity: DeletedAlarmEntity): DeletedAlarmSnapshot {
         val alarm = gson.fromJson(entity.payloadJson, Alarm::class.java)
         return DeletedAlarmSnapshot(

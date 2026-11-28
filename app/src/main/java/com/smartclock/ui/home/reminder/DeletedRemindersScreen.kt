@@ -17,9 +17,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -29,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -39,6 +42,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,10 +61,34 @@ fun DeletedRemindersScreen(
     val deleted by vm.deletedAlarms.collectAsStateWithLifecycle()
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable { mutableStateOf(setOf<Long>()) }
+    var showClearDialog by rememberSaveable { mutableStateOf(false) }
 
     val allSelected = deleted.isNotEmpty() && deleted.all { it.trashId in selectedIds }
     val selectedTrashIds = remember(deleted, selectedIds) {
         deleted.filter { it.trashId in selectedIds }.map { it.trashId }
+    }
+
+    if (showClearDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDialog = false },
+            title = { Text("清空最近删除？") },
+            text = { Text("将永久删除这 ${deleted.size} 条回收站记录，清空后无法恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearDialog = false
+                    selectionMode = false
+                    selectedIds = emptySet()
+                    vm.clearDeletedTrash()
+                }) {
+                    Text("永久清空", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
     }
 
     Scaffold(
@@ -68,7 +96,7 @@ fun DeletedRemindersScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(if (selectionMode) "Selected ${selectedIds.size}" else "Recently Deleted")
+                    Text(if (selectionMode) "已选 ${selectedIds.size} 项" else "最近删除")
                 },
                 navigationIcon = {
                     IconButton(onClick = {
@@ -79,7 +107,7 @@ fun DeletedRemindersScreen(
                             onBack()
                         }
                     }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
                 actions = {
@@ -91,7 +119,7 @@ fun DeletedRemindersScreen(
                                 deleted.mapTo(linkedSetOf()) { it.trashId }
                             }
                         }) {
-                            Icon(Icons.Default.SelectAll, contentDescription = "Select all")
+                            Icon(Icons.Default.SelectAll, contentDescription = "全选")
                         }
                         IconButton(
                             onClick = {
@@ -101,7 +129,15 @@ fun DeletedRemindersScreen(
                             },
                             enabled = selectedTrashIds.isNotEmpty()
                         ) {
-                            Icon(Icons.Default.Restore, contentDescription = "Restore")
+                            Icon(Icons.Default.Restore, contentDescription = "恢复")
+                        }
+                    } else if (deleted.isNotEmpty()) {
+                        IconButton(onClick = { showClearDialog = true }) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteSweep,
+                                contentDescription = "清空回收站",
+                                tint = MaterialTheme.colorScheme.error
+                            )
                         }
                     }
                 },
@@ -122,7 +158,7 @@ fun DeletedRemindersScreen(
             if (deleted.isEmpty()) {
                 item {
                     EmptyState(
-                        text = "No deleted reminders yet.\nDeleted items stay on this device for 30 days.",
+                        text = "最近删除为空\n删除的提醒会在本机保留 30 天",
                         icon = Icons.Default.History,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -177,7 +213,7 @@ private fun DeletedReminderCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 18.dp),
+                .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selectionMode) {
@@ -209,21 +245,22 @@ private fun DeletedReminderCard(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 16.dp)
+                    .padding(start = 14.dp, end = 8.dp)
             ) {
                 Text(
-                    text = snapshot.alarm.title,
+                    text = snapshot.alarm.title.ifBlank { "未命名提醒" },
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = snapshot.alarm.triggerTime?.let(TimeFormat::full) ?: "No schedule",
+                    text = snapshot.alarm.triggerTime?.let(TimeFormat::full) ?: "无计划时间",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp)
                 )
                 Text(
-                    text = "Deleted ${TimeFormat.full(snapshot.deletedAt)} | ${remainingDays(snapshot)} days left",
+                    text = "删除于 ${TimeFormat.full(snapshot.deletedAt)} · 剩余 ${remainingDays(snapshot)} 天",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp)
@@ -232,8 +269,9 @@ private fun DeletedReminderCard(
 
             if (!selectionMode) {
                 Text(
-                    text = "Restore",
+                    text = "恢复",
                     style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
                 )
             }

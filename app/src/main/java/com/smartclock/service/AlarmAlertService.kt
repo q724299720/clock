@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat
 import com.smartclock.R
 import com.smartclock.SmartClockApp
 import com.smartclock.util.AlarmRingtoneHelper
+import com.smartclock.util.AlarmVolumeFade
 import com.smartclock.util.RingtoneChoice
 import com.smartclock.widget.WidgetUpdater
 import dagger.hilt.android.AndroidEntryPoint
@@ -54,14 +55,17 @@ class AlarmAlertService : Service() {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var currentAlarmId: Long = 0L
     private var currentTitle: String = DEFAULT_TITLE
+    private var currentNote: String? = null
     private var currentOriginTriggerAt: Long = 0L
     private var currentVibrate: Boolean = true
     private var currentRingtone: String? = null
+    private var currentVolumeFade: Boolean = false
     private var currentSnoozeMinutes: Int = DEFAULT_SNOOZE_MINUTES
     private var alertActionInFlight: Boolean = false
     private var wakeLock: PowerManager.WakeLock? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var timeoutRunnable: Runnable? = null
+    private var volumeFadeRunnable: Runnable? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -116,12 +120,14 @@ class AlarmAlertService : Service() {
 
         currentAlarmId = alarmId
         currentTitle = title
+        currentNote = intent?.getStringExtra(EXTRA_NOTE)?.trim()?.takeIf { it.isNotEmpty() }
         activeAlarmId.set(alarmId)
         currentOriginTriggerAt = intent?.getLongExtra(EXTRA_ORIGIN_TRIGGER_AT, 0L)
             ?.takeIf { it > 0L }
             ?: System.currentTimeMillis()
         currentVibrate = intent?.getBooleanExtra(EXTRA_VIBRATE, true) ?: true
         currentRingtone = intent?.getStringExtra(EXTRA_RINGTONE)
+        currentVolumeFade = intent?.getBooleanExtra(EXTRA_VOLUME_FADE, false) ?: false
         currentSnoozeMinutes = intent?.getIntExtra(
             EXTRA_SNOOZE_MINUTES,
             DEFAULT_SNOOZE_MINUTES
@@ -163,8 +169,14 @@ class AlarmAlertService : Service() {
                         .build()
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         isLooping = true
+                        if (currentVolumeFade) {
+                            volume = AlarmVolumeFade.START_VOLUME
+                        }
                     }
                     play()
+                    if (currentVolumeFade && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        startVolumeFade(this)
+                    }
                 }
             }
         }
@@ -179,7 +191,32 @@ class AlarmAlertService : Service() {
         vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 900, 500), 0))
     }
 
+    private fun startVolumeFade(target: Ringtone) {
+        cancelVolumeFade()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        var step = 1
+        val runnable = object : Runnable {
+            override fun run() {
+                if (ringtone !== target) return
+                val nextVolume = AlarmVolumeFade.volumeAtStep(step)
+                runCatching { target.volume = nextVolume }
+                if (step < AlarmVolumeFade.TOTAL_STEPS) {
+                    step += 1
+                    mainHandler.postDelayed(this, AlarmVolumeFade.STEP_INTERVAL_MS)
+                }
+            }
+        }
+        volumeFadeRunnable = runnable
+        mainHandler.postDelayed(runnable, AlarmVolumeFade.STEP_INTERVAL_MS)
+    }
+
+    private fun cancelVolumeFade() {
+        volumeFadeRunnable?.let(mainHandler::removeCallbacks)
+        volumeFadeRunnable = null
+    }
+
     private fun stopAlerting() {
+        cancelVolumeFade()
         runCatching { ringtone?.stop() }
         runCatching { vibrator?.cancel() }
         abandonAlarmAudioFocus()
@@ -391,8 +428,11 @@ class AlarmAlertService : Service() {
         activeAlarmId.compareAndSet(alarmId, 0L)
         currentAlarmId = 0L
         currentTitle = DEFAULT_TITLE
+        currentNote = null
         currentOriginTriggerAt = 0L
         currentVibrate = true
+        currentRingtone = null
+        currentVolumeFade = false
         currentSnoozeMinutes = DEFAULT_SNOOZE_MINUTES
         alertActionInFlight = false
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -430,7 +470,7 @@ class AlarmAlertService : Service() {
         val builder = NotificationCompat.Builder(this, SmartClockApp.CHANNEL_ALARM)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
-            .setContentText("\u95f9\u949f\u65f6\u95f4\u5230")
+            .setContentText(currentNote ?: "\u95f9\u949f\u65f6\u95f4\u5230")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -481,6 +521,7 @@ class AlarmAlertService : Service() {
             data = Uri.parse("smartclock://alert-screen/$alarmId")
             putExtra(EXTRA_ALARM_ID, alarmId)
             putExtra(EXTRA_TITLE, title)
+            currentNote?.let { putExtra(EXTRA_NOTE, it) }
             putExtra(EXTRA_SNOOZE_MINUTES, currentSnoozeMinutes)
         }
         return PendingIntent.getActivity(
@@ -543,6 +584,7 @@ class AlarmAlertService : Service() {
                             Intent.FLAG_ACTIVITY_SINGLE_TOP
                         putExtra(EXTRA_ALARM_ID, alarmId)
                         putExtra(EXTRA_TITLE, title)
+                        currentNote?.let { putExtra(EXTRA_NOTE, it) }
                         putExtra(EXTRA_SNOOZE_MINUTES, currentSnoozeMinutes)
                     }
                 )
@@ -576,6 +618,8 @@ class AlarmAlertService : Service() {
         const val EXTRA_DEFER_UNTIL = "alert_defer_until"
         const val EXTRA_VIBRATE = "alert_vibrate"
         const val EXTRA_RINGTONE = "alert_ringtone"
+        const val EXTRA_NOTE = "alert_note"
+        const val EXTRA_VOLUME_FADE = "alert_volume_fade"
 
         private const val DEFAULT_TITLE = "\u95f9\u949f"
         private const val DEFAULT_SNOOZE_MINUTES = 5
@@ -621,7 +665,9 @@ class AlarmAlertService : Service() {
             originTriggerAt: Long,
             vibrate: Boolean,
             snoozeMinutes: Int,
-            ringtone: String? = null
+            ringtone: String? = null,
+            note: String? = null,
+            volumeFade: Boolean = false
         ) {
             ContextCompat.startForegroundService(
                 context,
@@ -633,6 +679,8 @@ class AlarmAlertService : Service() {
                     putExtra(EXTRA_VIBRATE, vibrate)
                     putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes.coerceAtLeast(0))
                     ringtone?.let { putExtra(EXTRA_RINGTONE, it) }
+                    note?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_NOTE, it) }
+                    putExtra(EXTRA_VOLUME_FADE, volumeFade)
                 }
             )
         }

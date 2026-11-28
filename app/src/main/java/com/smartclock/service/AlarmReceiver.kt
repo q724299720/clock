@@ -112,7 +112,7 @@ class AlarmReceiver : BroadcastReceiver() {
         when (alarm.alertPolicy) {
             AlertPolicy.WAKE_ALARM -> {
                 Log.i(TAG, "Starting wake alert alarmId=$alarmId")
-                showWakeNotification(context, alarmId, title, alarm.snoozeMinutes)
+                showWakeNotification(context, alarmId, title, alarm.note, alarm.snoozeMinutes)
                 AlarmAlertService.start(
                     context = context,
                     alarmId = alarmId,
@@ -120,7 +120,9 @@ class AlarmReceiver : BroadcastReceiver() {
                     originTriggerAt = effectiveFiredAt,
                     vibrate = alarm.vibrate,
                     snoozeMinutes = alarm.snoozeMinutes,
-                    ringtone = alarm.ringtone
+                    ringtone = alarm.ringtone,
+                    note = alarm.note,
+                    volumeFade = alarm.volumeFade
                 )
             }
             AlertPolicy.QUIET_REMINDER -> {
@@ -129,6 +131,7 @@ class AlarmReceiver : BroadcastReceiver() {
                     context = context,
                     alarmId = alarmId,
                     title = title,
+                    note = alarm.note,
                     originTriggerAt = effectiveFiredAt,
                     snoozeMinutes = alarm.snoozeMinutes
                 )
@@ -200,7 +203,13 @@ class AlarmReceiver : BroadcastReceiver() {
         WidgetUpdater.updateAll(context.applicationContext)
     }
 
-    private fun showWakeNotification(context: Context, alarmId: Long, title: String, snoozeMinutes: Int) {
+    private fun showWakeNotification(
+        context: Context,
+        alarmId: Long,
+        title: String,
+        note: String?,
+        snoozeMinutes: Int
+    ) {
         val screenIntent = Intent(context, FullScreenAlarmActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
@@ -208,6 +217,7 @@ class AlarmReceiver : BroadcastReceiver() {
             data = Uri.parse("smartclock://wake-screen/$alarmId")
             putExtra(AlarmAlertService.EXTRA_ALARM_ID, alarmId)
             putExtra(AlarmAlertService.EXTRA_TITLE, title)
+            note?.takeIf { it.isNotBlank() }?.let { putExtra(AlarmAlertService.EXTRA_NOTE, it) }
             putExtra(AlarmAlertService.EXTRA_SNOOZE_MINUTES, snoozeMinutes)
         }
         val screenPendingIntent = PendingIntent.getActivity(
@@ -220,7 +230,7 @@ class AlarmReceiver : BroadcastReceiver() {
         val notification = NotificationCompat.Builder(context, SmartClockApp.CHANNEL_ALARM)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
-            .setContentText("闹钟时间到")
+            .setContentText(note?.takeIf { it.isNotBlank() } ?: "闹钟时间到")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -237,6 +247,7 @@ class AlarmReceiver : BroadcastReceiver() {
         context: Context,
         alarmId: Long,
         title: String,
+        note: String?,
         originTriggerAt: Long,
         snoozeMinutes: Int
     ) {
@@ -256,7 +267,7 @@ class AlarmReceiver : BroadcastReceiver() {
         val notification = NotificationCompat.Builder(context, SmartClockApp.CHANNEL_REMINDER)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
-            .setContentText("生活提醒")
+            .setContentText(note?.takeIf { it.isNotBlank() } ?: "生活提醒")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)

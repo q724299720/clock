@@ -14,6 +14,7 @@ import com.smartclock.domain.model.AlarmType
 import com.smartclock.domain.model.DeletedAlarmSnapshot
 import com.smartclock.service.AlarmScheduler
 import com.smartclock.util.ReminderScheduleResolver
+import com.smartclock.util.TimeFormat
 import com.smartclock.widget.WidgetUpdater
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -41,6 +42,7 @@ enum class AlarmSaveMode {
 
 sealed interface AlarmUiEvent {
     data class Deleted(val trashIds: List<Long>, val count: Int) : AlarmUiEvent
+    data class Message(val text: String) : AlarmUiEvent
 }
 
 sealed interface AlarmSaveState {
@@ -237,6 +239,36 @@ class AlarmViewModel @Inject constructor(
         if (trashIds.isEmpty()) return
         viewModelScope.launch {
             restoreDeletedInternal(trashIds)
+        }
+    }
+
+    fun clearDeletedTrash() {
+        viewModelScope.launch {
+            deletedAlarmRepository.clearAll(currentUserId())
+        }
+    }
+
+    fun reschedulePastOnce(alarm: Alarm, daysFromToday: Long) {
+        if (alarm.type != AlarmType.ONCE) return
+        viewModelScope.launch {
+            val zone = ZoneId.systemDefault()
+            val now = System.currentTimeMillis()
+            val originalTime = alarm.triggerTime
+                ?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalTime() }
+                ?: java.time.LocalTime.of(9, 0)
+            val targetDate = LocalDate.now(zone).plusDays(daysFromToday.coerceAtLeast(1L))
+            val newTriggerAt = targetDate.atTime(originalTime).atZone(zone).toInstant().toEpochMilli()
+            val updated = alarm.copy(
+                triggerTime = newTriggerAt,
+                enabled = true,
+                status = 0,
+                updatedAt = now
+            )
+            val localId = repo.save(updated)
+            repo.getById(localId)?.let { scheduler.schedule(it) }
+            _events.emit(AlarmUiEvent.Message("已重新安排：${TimeFormat.full(newTriggerAt)}"))
+            scheduleCloudSyncIfLoggedIn()
+            refreshWidgets()
         }
     }
 

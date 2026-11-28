@@ -46,7 +46,7 @@ class AlarmScheduler @Inject constructor(
         val occurrence = occurrenceRepository.upsertPrimary(alarm.id, triggerAt)
         val broadcast = buildBroadcastPendingIntent(alarm.id, occurrence)
         val showIntent = if (alarm.alertPolicy == AlertPolicy.WAKE_ALARM) {
-            buildScreenPendingIntent(alarm.id, alarm.title, alarm.snoozeMinutes)
+            buildScreenPendingIntent(alarm.id, alarm.title, alarm.note, alarm.snoozeMinutes)
         } else {
             null
         }
@@ -128,7 +128,7 @@ class AlarmScheduler @Inject constructor(
 
         val occurrence = occurrenceRepository.upsertPrimary(alarm.id, endAt)
         val broadcast = buildBroadcastPendingIntent(alarm.id, occurrence)
-        val showIntent = buildScreenPendingIntent(alarm.id, alarm.title, alarm.snoozeMinutes)
+        val showIntent = buildScreenPendingIntent(alarm.id, alarm.title, alarm.note, alarm.snoozeMinutes)
         exactAlarmCapability.scheduleRtcWakeup(endAt, broadcast, showIntent)
         syncStateStore.setExactAlarmDegraded(!exactAlarmCapability.canScheduleExactAlarms())
 
@@ -177,13 +177,19 @@ class AlarmScheduler @Inject constructor(
         )
     }
 
-    private fun buildScreenPendingIntent(alarmId: Long, title: String, snoozeMinutes: Int): PendingIntent {
+    private fun buildScreenPendingIntent(
+        alarmId: Long,
+        title: String,
+        note: String?,
+        snoozeMinutes: Int
+    ): PendingIntent {
         val intent = Intent(context, FullScreenAlarmActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_CLEAR_TOP or
                 Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra(AlarmAlertService.EXTRA_ALARM_ID, alarmId)
             putExtra(AlarmAlertService.EXTRA_TITLE, title)
+            note?.takeIf { it.isNotBlank() }?.let { putExtra(AlarmAlertService.EXTRA_NOTE, it) }
             putExtra(AlarmAlertService.EXTRA_SNOOZE_MINUTES, snoozeMinutes)
         }
         return PendingIntent.getActivity(
