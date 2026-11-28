@@ -38,6 +38,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CreditCard
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
@@ -58,6 +60,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -89,10 +92,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartclock.data.local.SmsScanMeta
 import com.smartclock.domain.model.BankSpendSummary
 import com.smartclock.domain.model.BillCategory
+import com.smartclock.domain.model.FinanceDataSource
 import com.smartclock.domain.model.MonthlySpendSummary
 import com.smartclock.domain.model.SmsBill
 import com.smartclock.domain.model.SmsTransaction
 import com.smartclock.domain.model.SmsTxType
+import com.smartclock.domain.model.formatMoney
 import com.smartclock.domain.model.formatYuan
 import kotlinx.coroutines.flow.collectLatest
 import java.time.Instant
@@ -117,11 +122,14 @@ fun SmsFinanceScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by vm.uiState.collectAsStateWithLifecycle()
+    val emailTestState by vm.emailTestState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var activeTab by rememberSaveable { mutableStateOf(FinanceTab.BILLS) }
     var showMenu by rememberSaveable { mutableStateOf(false) }
+    var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var historyExpanded by rememberSaveable { mutableStateOf(false) }
+    var dismissedExpanded by rememberSaveable { mutableStateOf(false) }
     var expandedBank by rememberSaveable { mutableStateOf<String?>(null) }
     var hasSmsPermission by remember {
         mutableStateOf(
@@ -135,7 +143,7 @@ fun SmsFinanceScreen(
     ) { granted ->
         hasSmsPermission = granted
         if (granted) {
-            vm.scanSms(monthsBack = 12)
+            vm.scanAll(monthsBack = 12)
         }
     }
 
@@ -153,17 +161,30 @@ fun SmsFinanceScreen(
     }
 
     LaunchedEffect(vm) {
-        vm.messages.collectLatest { msg ->
-            snackbarHostState.showSnackbar(msg)
+        vm.events.collectLatest { event ->
+            when (event) {
+                is FinanceUiEvent.Toast -> snackbarHostState.showSnackbar(event.message)
+                is FinanceUiEvent.BillDismissed -> {
+                    val result = snackbarHostState.showSnackbar(
+                        message = "已删除「${event.bill.displayTitle}」且不再提醒",
+                        actionLabel = "撤销"
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        vm.restoreDismissedBill(event.bill)
+                    }
+                }
+            }
         }
     }
 
-    // Automatically run initial 12-month scan once if permission is already granted and never scanned
+    // Automatically run initial 12-month scan once if permission granted and never scanned
     LaunchedEffect(hasSmsPermission, state.scanMeta.lastScanAt) {
         if (hasSmsPermission && state.scanMeta.lastScanAt == 0L && !state.isScanning) {
-            vm.scanSms(monthsBack = 12)
+            vm.scanAll(monthsBack = 12)
         }
     }
+
+    val canShowContent = hasSmsPermission || state.emailAccounts.isNotEmpty()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -182,9 +203,20 @@ fun SmsFinanceScreen(
                     }
                 },
                 actions = {
-                    if (hasSmsPermission) {
+                    IconButton(onClick = { showSettingsSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Default.Email,
+                            contentDescription = "邮箱与每日同步设置",
+                            tint = if (state.emailAccounts.isNotEmpty()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                    }
+                    if (canShowContent) {
                         IconButton(
-                            onClick = { vm.scanSms(monthsBack = 12) },
+                            onClick = { vm.scanAll(monthsBack = 12) },
                             enabled = !state.isScanning
                         ) {
                             if (state.isScanning) {
@@ -193,7 +225,7 @@ fun SmsFinanceScreen(
                                     strokeWidth = 2.dp
                                 )
                             } else {
-                                Icon(Icons.Default.Refresh, contentDescription = "扫描最近12个月短信")
+                                Icon(Icons.Default.Refresh, contentDescription = "立即整理短信与邮件")
                             }
                         }
                         Box {
@@ -205,17 +237,24 @@ fun SmsFinanceScreen(
                                 onDismissRequest = { showMenu = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("扫描最近 12 个月短信") },
+                                    text = { Text("扫描最近 12 个月（短信+邮件）") },
                                     onClick = {
                                         showMenu = false
-                                        vm.scanSms(monthsBack = 12)
+                                        vm.scanAll(monthsBack = 12, fullEmailRescan = false)
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("扫描全部历史短信") },
+                                    text = { Text("全量重新扫描（含全部历史）") },
                                     onClick = {
                                         showMenu = false
-                                        vm.scanSms(monthsBack = 0)
+                                        vm.scanAll(monthsBack = 0, fullEmailRescan = true)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("邮箱收取与每日定时设置") },
+                                    onClick = {
+                                        showMenu = false
+                                        showSettingsSheet = true
                                     }
                                 )
                             }
@@ -228,7 +267,7 @@ fun SmsFinanceScreen(
             )
         }
     ) { padding ->
-        if (!hasSmsPermission) {
+        if (!canShowContent) {
             SmsPermissionGate(
                 modifier = Modifier
                     .fillMaxSize()
@@ -237,6 +276,7 @@ fun SmsFinanceScreen(
                 onRequestPermission = {
                     permissionLauncher.launch(Manifest.permission.READ_SMS)
                 },
+                onConfigureEmail = { showSettingsSheet = true },
                 onOpenAppSettings = {
                     val intent = Intent(
                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -260,7 +300,9 @@ fun SmsFinanceScreen(
 
                 ScanMetaStrip(
                     meta = state.scanMeta,
+                    emailCount = state.emailAccounts.size,
                     isScanning = state.isScanning,
+                    onOpenSettings = { showSettingsSheet = true },
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 )
 
@@ -268,12 +310,17 @@ fun SmsFinanceScreen(
                     FinanceTab.BILLS -> BillsTabContent(
                         state = state,
                         historyExpanded = historyExpanded,
+                        dismissedExpanded = dismissedExpanded,
                         onToggleHistory = { historyExpanded = !historyExpanded },
+                        onToggleDismissed = { dismissedExpanded = !dismissedExpanded },
                         onSelectCategory = vm::selectCategory,
                         onCreateAllReminders = vm::createRemindersForAllActionable,
                         onCreateSingleReminder = vm::createReminderForBill,
                         onOpenAlarm = onOpenAlarm,
-                        onSetPaid = vm::setBillPaid
+                        onSetPaid = vm::setBillPaid,
+                        onDismissBill = vm::dismissBill,
+                        onRestoreDismissed = vm::restoreDismissedBill,
+                        onBlockInstitution = vm::blockInstitution
                     )
 
                     FinanceTab.ANALYTICS -> AnalyticsTabContent(
@@ -299,12 +346,37 @@ fun SmsFinanceScreen(
             }
         }
     }
+
+    if (showSettingsSheet) {
+        FinanceSettingsSheet(
+            meta = state.scanMeta,
+            emailAccounts = state.emailAccounts,
+            blockedSources = state.blockedSources,
+            emailTestState = emailTestState,
+            onDismiss = {
+                vm.clearEmailTestState()
+                showSettingsSheet = false
+            },
+            onTestEmail = vm::testEmailConnection,
+            onSaveEmail = { email, provider, host, port, authCode ->
+                vm.saveEmailAndSync(email, provider, host, port, authCode) {
+                    showSettingsSheet = false
+                }
+            },
+            onDeleteEmail = vm::deleteEmailAccount,
+            onUpdateSyncSettings = { enabled, dh, dm, autoRem, rh, rm ->
+                vm.updateSyncSettings(enabled, dh, dm, autoRem, rh, rm)
+            },
+            onUnblockSource = vm::unblockInstitution
+        )
+    }
 }
 
 @Composable
 private fun SmsPermissionGate(
     modifier: Modifier = Modifier,
     onRequestPermission: () -> Unit,
+    onConfigureEmail: () -> Unit,
     onOpenAppSettings: () -> Unit
 ) {
     Column(
@@ -337,12 +409,12 @@ private fun SmsPermissionGate(
                     }
                 }
                 Text(
-                    text = "本地短信账单与消费分析",
+                    text = "短信 + 邮箱账单与消费分析",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "授权读取短信后，将默认扫描最近 12 个月短信，自动提取信用卡、水电燃气、贷款与话费账单，并统计各银行信用卡消费金额和付款次数。",
+                    text = "支持本地短信与 QQ 邮箱账单双源识别，自动提取信用卡、贷款、水电燃气、中英文会员与域名续费，自动核销已付款项并在到期前一天 19:00 提醒。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -364,7 +436,7 @@ private fun SmsPermissionGate(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "100% 本地离线解析与存储，原始短信内容绝不上传至任何服务器。",
+                            text = "100% 本地离线解析与加密存储，原始短信与邮件内容绝不上传至任何服务器。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -377,7 +449,16 @@ private fun SmsPermissionGate(
                         .height(48.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Text("授权并扫描最近 12 个月短信", fontWeight = FontWeight.SemiBold)
+                    Text("授权短信并扫描最近 12 个月", fontWeight = FontWeight.SemiBold)
+                }
+                OutlinedButton(
+                    onClick = onConfigureEmail,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("绑定 QQ 邮箱辅助识别")
                 }
                 TextButton(
                     onClick = onOpenAppSettings,
@@ -440,25 +521,30 @@ private fun FinanceTabSwitcher(
 @Composable
 private fun ScanMetaStrip(
     meta: SmsScanMeta,
+    emailCount: Int,
     isScanning: Boolean,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val dailyTime = String.format(Locale.US, "%02d:%02d", meta.dailySyncHour, meta.dailySyncMinute)
     val text = when {
-        isScanning -> "正在本地分析短信，请稍候..."
-        meta.lastScanAt == 0L -> "尚未扫描本地短信，点击右上角刷新开始扫描"
+        isScanning -> "正在本地整理短信与邮件，请稍候..."
+        meta.lastScanAt == 0L -> "点击右上角刷新开始扫描 · 每日 $dailyTime 自动整理"
         else -> {
             val timeStr = Instant.ofEpochMilli(meta.lastScanAt)
                 .atZone(ZoneId.systemDefault())
                 .format(scanTimeFormatter)
-            val rangeStr = if (meta.scanWindowMonths > 0) "近${meta.scanWindowMonths}月" else "全部历史"
-            "上次扫描 $timeStr（$rangeStr · ${meta.scannedSmsCount}条短信）· 仅本地存储"
+            val mailPart = if (emailCount > 0) " · 邮箱${emailCount}个" else " · 未绑邮箱(点此绑定)"
+            "上次整理 $timeStr（短信${meta.scannedSmsCount}条$mailPart）· 每日$dailyTime"
         }
     }
     Text(
         text = text,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenSettings)
     )
 }
 
@@ -466,19 +552,33 @@ private fun ScanMetaStrip(
 private fun BillsTabContent(
     state: SmsFinanceUiState,
     historyExpanded: Boolean,
+    dismissedExpanded: Boolean,
     onToggleHistory: () -> Unit,
+    onToggleDismissed: () -> Unit,
     onSelectCategory: (BillCategory?) -> Unit,
     onCreateAllReminders: () -> Unit,
     onCreateSingleReminder: (SmsBill) -> Unit,
     onOpenAlarm: (Long) -> Unit,
-    onSetPaid: (SmsBill, Boolean) -> Unit
+    onSetPaid: (SmsBill, Boolean) -> Unit,
+    onDismissBill: (SmsBill) -> Unit,
+    onRestoreDismissed: (SmsBill) -> Unit,
+    onBlockInstitution: (String) -> Unit
 ) {
     val pendingWithoutReminder = remember(state.actionableBills) {
         state.actionableBills.count { !it.hasActiveReminder }
     }
-    val pendingTotalCents = remember(state.actionableBills) {
-        state.actionableBills.sumOf { it.bill.amountCents }
+    val pendingCnyCents = remember(state.actionableBills) {
+        state.actionableBills.filter { it.bill.currency == "CNY" }.sumOf { it.bill.effectiveDueCents }
     }
+    val foreignCount = remember(state.actionableBills) {
+        state.actionableBills.count { it.bill.currency != "CNY" }
+    }
+    val remindTimeText = String.format(
+        Locale.US,
+        "%02d:%02d",
+        state.scanMeta.remindHour,
+        state.scanMeta.remindMinute
+    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -526,12 +626,12 @@ private fun BillsTabContent(
                         ) {
                             Column {
                                 Text(
-                                    text = "近期应付款合计",
+                                    text = if (foreignCount > 0) "近期应付款合计（另含 $foreignCount 笔外币）" else "近期应付款合计",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = formatYuan(pendingTotalCents),
+                                    text = formatYuan(pendingCnyCents),
                                     style = MaterialTheme.typography.headlineMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurface
@@ -543,25 +643,28 @@ private fun BillsTabContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Button(
-                            onClick = onCreateAllReminders,
-                            enabled = pendingWithoutReminder > 0,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.NotificationsActive,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
+                        if (pendingWithoutReminder > 0) {
+                            Button(
+                                onClick = onCreateAllReminders,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationsActive,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "为其余 $pendingWithoutReminder 条设前一天 $remindTimeText 提醒",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        } else {
                             Text(
-                                text = if (pendingWithoutReminder > 0) {
-                                    "一键全部设前一天提醒（$pendingWithoutReminder 条）"
-                                } else {
-                                    "全部待付账单均已设置提醒"
-                                },
-                                fontWeight = FontWeight.SemiBold
+                                text = "✓ 全部近期待付账单已设前一天 $remindTimeText 提醒（不需要的可点卡片「删除」）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -571,10 +674,14 @@ private fun BillsTabContent(
             items(state.actionableBills, key = { "act_${it.bill.id}" }) { row ->
                 BillCard(
                     row = row,
+                    remindTimeText = remindTimeText,
                     onCreateReminder = { onCreateSingleReminder(row.bill) },
                     onOpenAlarm = onOpenAlarm,
                     onSetPaid = { onSetPaid(row.bill, true) },
-                    onRestoreUnpaid = null
+                    onRestoreUnpaid = null,
+                    onDismissBill = { onDismissBill(row.bill) },
+                    onRestoreDismissed = null,
+                    onBlockInstitution = { onBlockInstitution(row.bill.institution) }
                 )
             }
         } else {
@@ -604,7 +711,7 @@ private fun BillsTabContent(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "已还清或超过 14 天的历史账单会自动归入下方「已付 / 历史账单」。",
+                            text = "已自动核销（还清/自动扣款/累计还清）及历史账单均已归入下方折叠列表。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -615,40 +722,18 @@ private fun BillsTabContent(
 
         if (state.historyBills.isNotEmpty()) {
             item(key = "history_header") {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onToggleHistory),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "已付 / 历史账单（${state.historyBills.size} 条）",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Icon(
-                            imageVector = if (historyExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                            contentDescription = if (historyExpanded) "收起" else "展开",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                CollapsibleListHeader(
+                    title = "已付 / 历史账单（${state.historyBills.size} 条）",
+                    expanded = historyExpanded,
+                    onToggle = onToggleHistory
+                )
             }
 
             if (historyExpanded) {
                 items(state.historyBills, key = { "hist_${it.bill.id}" }) { row ->
                     BillCard(
                         row = row,
+                        remindTimeText = remindTimeText,
                         onCreateReminder = { onCreateSingleReminder(row.bill) },
                         onOpenAlarm = onOpenAlarm,
                         onSetPaid = if (!row.bill.isPaid) {
@@ -660,10 +745,75 @@ private fun BillsTabContent(
                             { onSetPaid(row.bill, false) }
                         } else {
                             null
-                        }
+                        },
+                        onDismissBill = { onDismissBill(row.bill) },
+                        onRestoreDismissed = null,
+                        onBlockInstitution = { onBlockInstitution(row.bill.institution) }
                     )
                 }
             }
+        }
+
+        if (state.dismissedBills.isNotEmpty()) {
+            item(key = "dismissed_header") {
+                CollapsibleListHeader(
+                    title = "已删除 / 忽略不再提醒（${state.dismissedBills.size} 条）",
+                    expanded = dismissedExpanded,
+                    onToggle = onToggleDismissed
+                )
+            }
+
+            if (dismissedExpanded) {
+                items(state.dismissedBills, key = { "dis_${it.bill.id}" }) { row ->
+                    BillCard(
+                        row = row,
+                        remindTimeText = remindTimeText,
+                        onCreateReminder = {},
+                        onOpenAlarm = onOpenAlarm,
+                        onSetPaid = null,
+                        onRestoreUnpaid = null,
+                        onDismissBill = null,
+                        onRestoreDismissed = { onRestoreDismissed(row.bill) },
+                        onBlockInstitution = null
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleListHeader(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Icon(
+                imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (expanded) "收起" else "展开",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
@@ -695,19 +845,25 @@ private fun CategoryFilterChip(
 @Composable
 private fun BillCard(
     row: BillRowUi,
+    remindTimeText: String,
     onCreateReminder: () -> Unit,
     onOpenAlarm: (Long) -> Unit,
     onSetPaid: (() -> Unit)?,
-    onRestoreUnpaid: (() -> Unit)?
+    onRestoreUnpaid: (() -> Unit)?,
+    onDismissBill: (() -> Unit)?,
+    onRestoreDismissed: (() -> Unit)?,
+    onBlockInstitution: (() -> Unit)?
 ) {
     val bill = row.bill
+    var showCardMenu by remember { mutableStateOf(false) }
     val today = remember { LocalDate.now() }
     val daysUntilDue = remember(bill.dueDate, today) {
         bill.dueDate?.let { ChronoUnit.DAYS.between(today, it) }
     }
-    val statusBadge = remember(bill.isPaid, daysUntilDue) {
+    val statusBadge = remember(bill.isPaid, bill.isDismissed, bill.paidReason, daysUntilDue) {
         when {
-            bill.isPaid -> "已还清" to false
+            bill.isDismissed -> "已删除" to false
+            bill.isPaid -> (bill.paidReason ?: "已还清") to false
             daysUntilDue == null -> "请尽快处理" to true
             daysUntilDue < 0 -> "已逾期 ${-daysUntilDue} 天" to true
             daysUntilDue == 0L -> "今天到期" to true
@@ -725,7 +881,7 @@ private fun BillCard(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -734,7 +890,7 @@ private fun BillCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Surface(
@@ -745,7 +901,7 @@ private fun BillCard(
                             text = bill.category.label,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
                     Text(
@@ -756,12 +912,12 @@ private fun BillCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = if (statusBadge.second) {
                         MaterialTheme.colorScheme.errorContainer
-                    } else if (bill.isPaid) {
+                    } else if (bill.isPaid || bill.isDismissed) {
                         MaterialTheme.colorScheme.surfaceVariant
                     } else {
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.1f)
@@ -773,48 +929,75 @@ private fun BillCard(
                         fontWeight = FontWeight.Medium,
                         color = if (statusBadge.second) {
                             MaterialTheme.colorScheme.onErrorContainer
-                        } else if (bill.isPaid) {
+                        } else if (bill.isPaid || bill.isDismissed) {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         } else {
                             MaterialTheme.colorScheme.primary
                         },
+                        maxLines = 1,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                Column {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
-                        text = if (bill.amountCents > 0L) formatYuan(bill.amountCents) else "待续费 / 见详情",
+                        text = if (bill.effectiveDueCents > 0L) {
+                            formatMoney(bill.effectiveDueCents, bill.currency)
+                        } else {
+                            "待续费 / 见详情"
+                        },
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (bill.isPaid) {
+                        color = if (bill.isPaid || bill.isDismissed) {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         } else {
                             MaterialTheme.colorScheme.onSurface
                         }
                     )
-                    val dueText = bill.dueDate?.let { due ->
-                        val remindDay = due.minusDays(1)
-                        "到期日 $due · 提前1天 ${remindDay.monthValue}/${remindDay.dayOfMonth} 09:00"
-                    } ?: "无固定到期日（建议尽快缴费）"
-                    Text(
-                        text = dueText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (bill.minPayCents != null && bill.minPayCents > 0L) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                    ) {
                         Text(
-                            text = "最低还款 ${formatYuan(bill.minPayCents)}",
+                            text = bill.source.label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
+                }
+
+                if (bill.isPartiallyPaid) {
+                    Text(
+                        text = "部分已还 ${formatMoney(bill.paidCents, bill.currency)} / 原账单 ${formatMoney(bill.amountCents, bill.currency)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                val dueText = bill.dueDate?.let { due ->
+                    val remindDay = due.minusDays(1)
+                    "到期日 $due · 提前1天 ${remindDay.monthValue}/${remindDay.dayOfMonth} $remindTimeText"
+                } ?: "无固定到期日（建议尽快处理）"
+                Text(
+                    text = dueText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (bill.minPayCents != null && bill.minPayCents > 0L && !bill.isPaid) {
+                    Text(
+                        text = "最低还款 ${formatMoney(bill.minPayCents, bill.currency)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 
@@ -831,7 +1014,15 @@ private fun BillCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (row.hasActiveReminder && bill.linkedAlarmId != null) {
+                if (bill.isDismissed && onRestoreDismissed != null) {
+                    OutlinedButton(
+                        onClick = onRestoreDismissed,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("恢复此账单")
+                    }
+                } else if (row.hasActiveReminder && bill.linkedAlarmId != null) {
                     OutlinedButton(
                         onClick = { onOpenAlarm(bill.linkedAlarmId) },
                         shape = RoundedCornerShape(12.dp),
@@ -863,13 +1054,55 @@ private fun BillCard(
                     Spacer(modifier = Modifier.width(1.dp))
                 }
 
-                if (onSetPaid != null) {
-                    TextButton(onClick = onSetPaid) {
-                        Text("标记已付")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onSetPaid != null) {
+                        TextButton(onClick = onSetPaid) {
+                            Text("标记已付")
+                        }
+                    } else if (onRestoreUnpaid != null) {
+                        TextButton(onClick = onRestoreUnpaid) {
+                            Text("恢复待付")
+                        }
                     }
-                } else if (onRestoreUnpaid != null) {
-                    TextButton(onClick = onRestoreUnpaid) {
-                        Text("恢复待付")
+                    if (onDismissBill != null) {
+                        IconButton(
+                            onClick = onDismissBill,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "删除此条且不再提醒",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    if (onBlockInstitution != null) {
+                        Box {
+                            IconButton(
+                                onClick = { showCardMenu = true },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "更多操作",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showCardMenu,
+                                onDismissRequest = { showCardMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("屏蔽「${bill.institution}」所有后续提醒") },
+                                    onClick = {
+                                        showCardMenu = false
+                                        onBlockInstitution()
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -944,9 +1177,9 @@ private fun AnalyticsTabContent(
                 }
                 Text(
                     text = if (state.analyticsMode == SmsTxType.SPEND) {
-                        "统计发送逐笔消费短信的信用卡银行金额与付款次数"
+                        "已自动融合短信实时消费与电子账单明细（跨源去重，不重复统计）"
                     } else {
-                        "按各银行每月信用卡账单金额汇总（覆盖未发逐笔短信的银行）"
+                        "按各银行每月信用卡账单金额汇总（覆盖所有发送月账单的银行）"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -998,7 +1231,7 @@ private fun AnalyticsTabContent(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 ) {
                     Text(
-                        text = "当前时间范围暂无信用卡消费记录，可切换统计维度或扫描全部历史短信。",
+                        text = "当前时间范围暂无信用卡消费记录，可切换统计维度或绑定 QQ 邮箱获取完整电子账单明细。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(20.dp)
@@ -1270,6 +1503,12 @@ private fun BankSpendCard(
                         val timeText = Instant.ofEpochMilli(tx.txTime)
                             .atZone(ZoneId.systemDefault())
                             .format(txDateFormatter)
+                        val titleText = buildString {
+                            append(tx.merchant?.takeIf { it.isNotBlank() } ?: tx.summary)
+                            if (!tx.cardLast4.isNullOrBlank()) {
+                                append(" · 尾号${tx.cardLast4}")
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1277,25 +1516,20 @@ private fun BankSpendCard(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = buildString {
-                                        append(tx.summary)
-                                        if (!tx.cardLast4.isNullOrBlank()) {
-                                            append(" · 尾号${tx.cardLast4}")
-                                        }
-                                    },
+                                    text = titleText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = timeText,
+                                    text = "$timeText · ${tx.source.label}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Text(
-                                text = formatYuan(tx.amountCents),
+                                text = formatMoney(tx.amountCents, tx.currency),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold
                             )

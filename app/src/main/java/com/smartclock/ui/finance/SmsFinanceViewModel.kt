@@ -6,8 +6,11 @@ import com.smartclock.data.local.SessionStore
 import com.smartclock.data.local.SmsScanMeta
 import com.smartclock.data.repository.AlarmRepository
 import com.smartclock.data.repository.SmsFinanceRepository
+import com.smartclock.data.sync.FinanceSyncScheduler
 import com.smartclock.domain.model.BankSpendSummary
 import com.smartclock.domain.model.BillCategory
+import com.smartclock.domain.model.EmailAccount
+import com.smartclock.domain.model.EmailProvider
 import com.smartclock.domain.model.MonthlySpendSummary
 import com.smartclock.domain.model.SmsBill
 import com.smartclock.domain.model.SmsTransaction
@@ -30,11 +33,17 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
+import java.util.Locale
 import javax.inject.Inject
 
 enum class FinanceTab(val label: String) {
     BILLS("待付款账单"),
     ANALYTICS("消费统计")
+}
+
+sealed interface FinanceUiEvent {
+    data class Toast(val message: String) : FinanceUiEvent
+    data class BillDismissed(val bill: SmsBill) : FinanceUiEvent
 }
 
 data class BillRowUi(
@@ -43,14 +52,23 @@ data class BillRowUi(
     val hasActiveReminder: Boolean
 )
 
+data class EmailTestState(
+    val testing: Boolean = false,
+    val message: String? = null,
+    val isSuccess: Boolean = false
+)
+
 data class SmsFinanceUiState(
     val isScanning: Boolean = false,
     val scanMeta: SmsScanMeta = SmsScanMeta(),
+    val emailAccounts: List<EmailAccount> = emptyList(),
+    val blockedSources: List<String> = emptyList(),
     val actionableBills: List<BillRowUi> = emptyList(),
     val historyBills: List<BillRowUi> = emptyList(),
+    val dismissedBills: List<BillRowUi> = emptyList(),
     val selectedCategory: BillCategory? = null,
     val analyticsMode: SmsTxType = SmsTxType.SPEND,
-    val selectedMonth: String? = null, // null means "全部月份"
+    val selectedMonth: String? = null,
     val availableMonths: List<String> = emptyList(),
     val monthlyTotals: List<MonthlySpendSummary> = emptyList(),
     val bankSummaries: List<BankSpendSummary> = emptyList(),
@@ -64,6 +82,7 @@ data class SmsFinanceUiState(
 @HiltViewModel
 class SmsFinanceViewModel @Inject constructor(
     private val financeRepo: SmsFinanceRepository,
+    private val financeSyncScheduler: FinanceSyncScheduler,
     private val alarmRepo: AlarmRepository,
     sessionStore: SessionStore
 ) : ViewModel() {
@@ -73,9 +92,11 @@ class SmsFinanceViewModel @Inject constructor(
     private val _analyticsMode = MutableStateFlow(SmsTxType.SPEND)
     private val _selectedMonth = MutableStateFlow<String?>(YearMonth.now().toString())
     private val _monthUserPicked = MutableStateFlow(false)
+    private val _emailTestState = MutableStateFlow(EmailTestState())
+    val emailTestState: StateFlow<EmailTestState> = _emailTestState.asStateFlow()
 
-    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val messages: SharedFlow<String> = _messages.asSharedFlow()
+    private val _events = MutableSharedFlow<FinanceUiEvent>(extraBufferCapacity = 8)
+    val events: SharedFlow<FinanceUiEvent> = _events.asSharedFlow()
 
     private val activeAlarmIdsFlow: StateFlow<Set<Long>> =
         sessionStore.userIdFlow
@@ -121,7 +142,7 @@ class SmsFinanceViewModel @Inject constructor(
         }
     }
 
-    private val billsUiFlow = combine(
+    private val billsSnapshotFlow = combine(
         financeRepo.observeAllBills(),
         activeAlarmIdsFlow,
         _selectedCategory
@@ -138,39 +159,51 @@ class SmsFinanceViewModel @Inject constructor(
             )
         }
         val filtered = if (selectedCat == null) rows else rows.filter { it.bill.category == selectedCat }
-        val actionableList = filtered
+        val dismissedList = filtered.filter { it.bill.isDismissed }
+        val activeRows = filtered.filter { !it.bill.isDismissed }
+
+        val actionableList = activeRows
             .filter { it.isActionable }
             .sortedWith(
                 compareBy<BillRowUi>(
-                    { it.bill.dueDate != null }, // null (urgent) first? Wait: put urgent/soonest first
+                    { it.bill.dueDate != null },
                     { it.bill.dueDate ?: LocalDate.MIN },
                     { -it.bill.smsDate }
                 )
             )
-        val historyList = filtered
+        val historyList = activeRows
             .filter { !it.isActionable }
             .sortedWith(
                 compareByDescending<BillRowUi> { it.bill.dueDate?.toEpochDay() ?: 0L }
                     .thenByDescending { it.bill.smsDate }
             )
-        Triple(actionableList, historyList, selectedCat)
+        BillsSnapshot(actionableList, historyList, dismissedList, selectedCat)
+    }
+
+    private val metaAndConfigFlow = combine(
+        _isScanning,
+        financeRepo.scanMeta,
+        financeRepo.observeEmailAccounts(),
+        financeRepo.observeBlockedSources()
+    ) { scanning, meta, accounts, blocked ->
+        ConfigSnapshot(scanning, meta, accounts, blocked)
+    }
+
+    private val analyticsFlow = combine(
+        _analyticsMode,
+        effectiveMonthFlow,
+        monthlyTotalsFlow,
+        bankSummariesFlow,
+        periodTransactionsFlow
+    ) { mode, effectiveMonth, monthly, banks, txs ->
+        AnalyticsSnapshot(mode, effectiveMonth, monthly, banks, txs)
     }
 
     val uiState: StateFlow<SmsFinanceUiState> = combine(
-        _isScanning,
-        financeRepo.scanMeta,
-        billsUiFlow,
-        combine(
-            _analyticsMode,
-            effectiveMonthFlow,
-            monthlyTotalsFlow,
-            bankSummariesFlow,
-            periodTransactionsFlow
-        ) { mode, effectiveMonth, monthly, banks, txs ->
-            AnalyticsSnapshot(mode, effectiveMonth, monthly, banks, txs)
-        }
-    ) { scanning, meta, billsTriple, analytics ->
-        val (actionable, history, selectedCat) = billsTriple
+        metaAndConfigFlow,
+        billsSnapshotFlow,
+        analyticsFlow
+    ) { cfg, bills, analytics ->
         val months = analytics.monthly.map { it.txMonth }
         val totalCents = analytics.banks.sumOf { it.totalCents }
         val totalCount = analytics.banks.sumOf { it.txCount }
@@ -183,11 +216,14 @@ class SmsFinanceViewModel @Inject constructor(
             }
         }
         SmsFinanceUiState(
-            isScanning = scanning,
-            scanMeta = meta,
-            actionableBills = actionable,
-            historyBills = history,
-            selectedCategory = selectedCat,
+            isScanning = cfg.isScanning,
+            scanMeta = cfg.meta,
+            emailAccounts = cfg.emailAccounts,
+            blockedSources = cfg.blockedSources,
+            actionableBills = bills.actionable,
+            historyBills = bills.history,
+            dismissedBills = bills.dismissed,
+            selectedCategory = bills.selectedCategory,
             analyticsMode = analytics.mode,
             selectedMonth = analytics.effectiveMonth,
             availableMonths = months,
@@ -200,24 +236,27 @@ class SmsFinanceViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SmsFinanceUiState())
 
-    fun scanSms(monthsBack: Int = 12) {
+    fun scanAll(monthsBack: Int = 12, fullEmailRescan: Boolean = false) {
         if (_isScanning.value) return
         viewModelScope.launch {
             _isScanning.value = true
             runCatching {
-                financeRepo.scanLocalSms(monthsBack = monthsBack)
-            }.onSuccess { result ->
-                val windowText = if (monthsBack > 0) "最近${monthsBack}个月" else "全部历史"
-                val paidHint = if (result.autoReconciledPaidCount > 0) {
-                    "，自动核销已还 ${result.autoReconciledPaidCount} 笔"
-                } else {
-                    ""
-                }
-                _messages.emit(
-                    "已扫描${windowText} ${result.scannedSmsCount} 条短信：识别 ${result.billCount} 条账单、${result.transactionCount} 条消费记录$paidHint"
+                financeRepo.scanAllSources(
+                    monthsBack = monthsBack,
+                    includeEmail = true,
+                    fullEmailRescan = fullEmailRescan
                 )
+            }.onSuccess { result ->
+                val parts = mutableListOf<String>()
+                if (result.scannedSmsCount > 0) parts += "短信${result.scannedSmsCount}条"
+                if (result.scannedEmailCount > 0) parts += "邮件${result.scannedEmailCount}封"
+                if (result.autoReconciledPaidCount > 0) parts += "自动核销${result.autoReconciledPaidCount}笔"
+                if (result.autoCreatedReminderCount > 0) parts += "自动建提醒${result.autoCreatedReminderCount}条"
+                val detail = if (parts.isEmpty()) "扫描完成" else "已整理：${parts.joinToString(" · ")}"
+                val errSuffix = result.emailErrors.firstOrNull()?.let { "（邮箱：$it）" }.orEmpty()
+                _events.emit(FinanceUiEvent.Toast(detail + errSuffix))
             }.onFailure { err ->
-                _messages.emit("扫描失败：${err.message ?: "请检查短信权限"}")
+                _events.emit(FinanceUiEvent.Toast("扫描失败：${err.message ?: "请检查权限与网络"}"))
             }
             _isScanning.value = false
         }
@@ -259,10 +298,12 @@ class SmsFinanceViewModel @Inject constructor(
             runCatching {
                 financeRepo.createReminderForBill(bill)
             }.onSuccess {
-                val hint = bill.dueDate?.minusDays(1)?.let { "${it.monthValue}月${it.dayOfMonth}日 09:00" } ?: "近期"
-                _messages.emit("已设提醒：${bill.institution}（$hint）")
+                val meta = uiState.value.scanMeta
+                val timeStr = String.format(Locale.US, "%02d:%02d", meta.remindHour, meta.remindMinute)
+                val hint = bill.dueDate?.minusDays(1)?.let { "${it.monthValue}月${it.dayOfMonth}日 $timeStr" } ?: "近期"
+                _events.emit(FinanceUiEvent.Toast("已设提醒：${bill.institution}（$hint）"))
             }.onFailure {
-                _messages.emit("创建提醒失败，请重试")
+                _events.emit(FinanceUiEvent.Toast("创建提醒失败，请重试"))
             }
         }
     }
@@ -272,16 +313,16 @@ class SmsFinanceViewModel @Inject constructor(
             .filter { !it.hasActiveReminder }
             .map { it.bill }
         if (targets.isEmpty()) {
-            viewModelScope.launch { _messages.emit("所有待付款账单均已设置提醒") }
+            viewModelScope.launch { _events.emit(FinanceUiEvent.Toast("所有待付款账单均已设置提醒")) }
             return
         }
         viewModelScope.launch {
             runCatching {
                 financeRepo.createRemindersForBills(targets)
             }.onSuccess { res ->
-                _messages.emit("已批量生成 ${res.createdCount} 条到期前一天提醒")
+                _events.emit(FinanceUiEvent.Toast("已批量生成 ${res.createdCount} 条到期前一天提醒"))
             }.onFailure {
-                _messages.emit("批量生成提醒失败，请重试")
+                _events.emit(FinanceUiEvent.Toast("批量生成提醒失败，请重试"))
             }
         }
     }
@@ -291,13 +332,155 @@ class SmsFinanceViewModel @Inject constructor(
             runCatching {
                 financeRepo.setBillPaid(bill, paid)
             }.onSuccess {
-                _messages.emit(if (paid) "已标记为已付并关闭关联提醒" else "已恢复为待付款")
+                _events.emit(
+                    FinanceUiEvent.Toast(if (paid) "已标记已付并关闭关联提醒" else "已恢复为待付款")
+                )
             }
         }
     }
 
+    fun dismissBill(bill: SmsBill) {
+        viewModelScope.launch {
+            runCatching {
+                financeRepo.dismissBill(bill)
+            }.onSuccess {
+                _events.emit(FinanceUiEvent.BillDismissed(bill))
+            }
+        }
+    }
+
+    fun restoreDismissedBill(bill: SmsBill) {
+        viewModelScope.launch {
+            financeRepo.restoreDismissedBill(bill)
+            _events.emit(FinanceUiEvent.Toast("已恢复：${bill.displayTitle}"))
+        }
+    }
+
+    fun blockInstitution(institution: String) {
+        viewModelScope.launch {
+            financeRepo.blockInstitution(institution)
+            _events.emit(FinanceUiEvent.Toast("已屏蔽「$institution」，后续自动扫描不再提醒"))
+        }
+    }
+
+    fun unblockInstitution(institution: String) {
+        viewModelScope.launch {
+            financeRepo.unblockInstitution(institution)
+            _events.emit(FinanceUiEvent.Toast("已取消屏蔽「$institution」"))
+        }
+    }
+
+    fun testEmailConnection(
+        email: String,
+        host: String,
+        port: Int,
+        authCode: String,
+        provider: EmailProvider
+    ) {
+        if (email.isBlank() || authCode.isBlank() || host.isBlank()) {
+            _emailTestState.value = EmailTestState(
+                testing = false,
+                message = "请填写完整邮箱地址、服务器和授权码",
+                isSuccess = false
+            )
+            return
+        }
+        viewModelScope.launch {
+            _emailTestState.value = EmailTestState(testing = true, message = "正在连接邮箱服务器...")
+            val res = financeRepo.testEmailConnection(email, host, port, authCode, provider)
+            res.onSuccess { count ->
+                _emailTestState.value = EmailTestState(
+                    testing = false,
+                    message = "连接成功！收件箱共 $count 封邮件（只读模式）",
+                    isSuccess = true
+                )
+            }.onFailure { err ->
+                _emailTestState.value = EmailTestState(
+                    testing = false,
+                    message = "连接失败：${err.message ?: "请检查授权码与 IMAP 开关"}",
+                    isSuccess = false
+                )
+            }
+        }
+    }
+
+    fun clearEmailTestState() {
+        _emailTestState.value = EmailTestState()
+    }
+
+    fun saveEmailAndSync(
+        email: String,
+        provider: EmailProvider,
+        host: String,
+        port: Int,
+        authCode: String,
+        onSaved: () -> Unit
+    ) {
+        if (email.isBlank() || authCode.isBlank() || host.isBlank()) {
+            _emailTestState.value = EmailTestState(
+                testing = false,
+                message = "请填写完整邮箱地址、服务器和授权码",
+                isSuccess = false
+            )
+            return
+        }
+        viewModelScope.launch {
+            _emailTestState.value = EmailTestState(testing = true, message = "正在验证并加密保存...")
+            val testRes = financeRepo.testEmailConnection(email, host, port, authCode, provider)
+            testRes.onSuccess {
+                financeRepo.saveEmailAccount(email, provider, host, port, authCode)
+                financeSyncScheduler.ensureScheduled(replaceExisting = false)
+                _emailTestState.value = EmailTestState()
+                onSaved()
+                scanAll(monthsBack = 12, fullEmailRescan = false)
+            }.onFailure { err ->
+                _emailTestState.value = EmailTestState(
+                    testing = false,
+                    message = "验证失败，未保存：${err.message ?: "请检查授权码"}",
+                    isSuccess = false
+                )
+            }
+        }
+    }
+
+    fun deleteEmailAccount(id: Long) {
+        viewModelScope.launch {
+            financeRepo.deleteEmailAccount(id)
+            _events.emit(FinanceUiEvent.Toast("已移除邮箱账号"))
+        }
+    }
+
+    fun updateSyncSettings(
+        dailySyncEnabled: Boolean,
+        dailySyncHour: Int,
+        dailySyncMinute: Int,
+        autoCreateReminders: Boolean,
+        remindHour: Int,
+        remindMinute: Int
+    ) {
+        financeRepo.updateSyncSettings(
+            dailySyncEnabled = dailySyncEnabled,
+            dailySyncHour = dailySyncHour,
+            dailySyncMinute = dailySyncMinute,
+            autoCreateReminders = autoCreateReminders,
+            remindHour = remindHour,
+            remindMinute = remindMinute
+        )
+        financeSyncScheduler.ensureScheduled(replaceExisting = true)
+        viewModelScope.launch {
+            val syncTime = String.format(Locale.US, "%02d:%02d", dailySyncHour, dailySyncMinute)
+            val remTime = String.format(Locale.US, "%02d:%02d", remindHour, remindMinute)
+            _events.emit(
+                FinanceUiEvent.Toast(
+                    if (dailySyncEnabled) "已保存：每日 $syncTime 自动整理 · 提前1天 $remTime 提醒"
+                    else "已保存设置（每日自动整理已暂停）"
+                )
+            )
+        }
+    }
+
     private fun isActionable(bill: SmsBill, today: LocalDate, zone: ZoneId): Boolean {
-        if (bill.isPaid) return false
+        if (bill.isPaid || bill.isDismissed) return false
         val due = bill.dueDate
         if (due != null) {
             return !due.isBefore(today.minusDays(14))
@@ -305,6 +488,20 @@ class SmsFinanceViewModel @Inject constructor(
         val smsDate = Instant.ofEpochMilli(bill.smsDate).atZone(zone).toLocalDate()
         return !smsDate.isBefore(today.minusDays(30))
     }
+
+    private data class ConfigSnapshot(
+        val isScanning: Boolean,
+        val meta: SmsScanMeta,
+        val emailAccounts: List<EmailAccount>,
+        val blockedSources: List<String>
+    )
+
+    private data class BillsSnapshot(
+        val actionable: List<BillRowUi>,
+        val history: List<BillRowUi>,
+        val dismissed: List<BillRowUi>,
+        val selectedCategory: BillCategory?
+    )
 
     private data class AnalyticsSnapshot(
         val mode: SmsTxType,

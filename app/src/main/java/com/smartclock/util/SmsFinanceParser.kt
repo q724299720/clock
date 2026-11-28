@@ -1,6 +1,7 @@
 package com.smartclock.util
 
 import com.smartclock.domain.model.BillCategory
+import com.smartclock.domain.model.FinanceDataSource
 import com.smartclock.domain.model.SmsTxType
 import com.smartclock.domain.model.formatYuanPlain
 import java.time.Instant
@@ -17,70 +18,37 @@ data class RawSmsMessage(
     val dateMillis: Long
 )
 
-data class ParsedSmsBill(
-    val dedupKey: String,
-    val smsId: Long,
-    val smsDate: Long,
-    val category: BillCategory,
-    val institution: String,
-    val cardLast4: String?,
-    val amountCents: Long,
-    val minPayCents: Long?,
-    val dueDate: LocalDate?,
-    val billMonth: String,
-    val isPaid: Boolean = false,
-    val rawSnippet: String
-)
-
-data class ParsedSmsTransaction(
-    val dedupKey: String,
-    val smsId: Long,
-    val bankName: String,
-    val cardLast4: String?,
-    val amountCents: Long,
-    val txTime: Long,
-    val txMonth: String,
-    val txType: SmsTxType,
-    val summary: String
-)
-
-data class SmsPaidOffSignal(
-    val institution: String,
-    val cardLast4: String?,
-    val smsDate: Long,
-    val billMonthHint: String?
-)
-
 data class SmsParseOutcome(
-    val bill: ParsedSmsBill? = null,
-    val billSummaryTx: ParsedSmsTransaction? = null,
-    val spendTx: ParsedSmsTransaction? = null,
-    val paidOff: SmsPaidOffSignal? = null
+    val bill: ParsedFinanceBill? = null,
+    val billSummaryTx: ParsedFinanceTx? = null,
+    val spendTx: ParsedFinanceTx? = null,
+    val repayment: ParsedRepaymentEvent? = null
 )
 
 data class SmsBatchParseResult(
-    val bills: List<ParsedSmsBill>,
-    val transactions: List<ParsedSmsTransaction>,
+    val bills: List<ParsedFinanceBill>,
+    val transactions: List<ParsedFinanceTx>,
+    val repayments: List<ParsedRepaymentEvent>,
     val scannedCount: Int
 )
 
 object SmsFinanceParser {
 
     private val GENERIC_TAGS = setOf(
-        "账单提醒", "电子账单", "智能交费提醒", "还款提醒", "温馨提示",
+        "账单提醒", "电子账单", "智能交费提醒", "智能交费账单", "还款提醒", "温馨提示",
         "消费提醒", "交易提醒", "欠费提醒", "缴费提醒", "续费提醒",
-        "服务提醒", "账单通知", "到期提醒", "扣款提醒"
+        "服务提醒", "账单通知", "到期提醒", "扣款提醒", "话费提醒", "余额不足提醒"
     )
 
-    private val NOISE_KEYWORDS = listOf(
+    private val HARD_NOISE_KEYWORDS = listOf(
         "验证码", "动态码", "校验码", "动态密码", "切勿泄露",
         "退订", "回T", "回TD", "回N", "拒收请回复", "拒收回复",
-        "乐刷", "合利宝", "盛付通", "招财进宝", "支付通", "联动优势", "金大宝", "拉卡拉",
+        "乐刷", "合利宝", "盛付通", "招财进宝", "支付通", "联动优势", "金大宝", "拉卡拉", "瑞银信",
         "刷卡机", "POS", "费率低至", "办理信用卡", "预审批",
         "授信额度", "可借额度", "最高可借", "最高可享", "消费分期额度",
         "单笔消费满", "消费满", "满减", "立减", "抽红包", "赢好礼", "领券",
-        "限时优惠", "临时额度", "固定额度", "可调至", "调额", "提额",
-        "积分即将", "积分兑换", "特邀您", "诚邀您",
+        "临时额度", "固定额度", "可调至", "调额", "提额",
+        "积分即将", "积分兑换", "积分过期", "特邀您", "诚邀您",
         "系统升级", "停水通知", "计划停电", "停气通知", "温馨提示：我行将于",
         "交易失败", "未成功", "扣款失败", "支付失败", "消费失败",
         "已撤销", "撤消", "退货", "退款", "冲正", "入账退回"
@@ -99,11 +67,11 @@ object SmsFinanceParser {
     )
 
     private val SIGNATURE_REGEX = Regex("[【\\[]([^】\\]]{2,20})[】\\]]")
-    private val LAST4_REGEX = Regex("(?:尾号为?|卡号后四位|后四位|末四位|\\*{2,})[\\s：:为]*([0-9]{4})")
+    private val LAST4_REGEX = Regex("(?:尾号为?|卡号后四位|后四位|末四位|卡末|您(?=\\d{4}账户)|账户|扣款账号|\\*{2,})[\\s：:为]*([0-9]{4})")
     private val BILL_MONTH_REGEX = Regex("(?:(\\d{4})年)?(\\d{1,2})月(?:份)?(?:的)?(?:信用卡|人民币|本期|电子)?账单")
 
     private val FULL_DUE_DATE_REGEX = Regex(
-        "(?:到期还款日|最后还款日|还款日|请于|请在|请务必于|将于|截至)[^。；\\n]{0,18}?(\\d{4})[年\\-/.](\\d{1,2})[月\\-/.](\\d{1,2})[日号]?"
+        "(?:到期还款日|最后还款日|还款日|请于|请在|请务必于|将于|截至|首次扣款日)[^。；\\n]{0,18}?(\\d{4})[年\\-/.](\\d{1,2})[月\\-/.](\\d{1,2})[日号]?"
     )
     private val MD_DUE_AFTER_REGEX = Regex(
         "(?:到期还款日|最后还款日|还款日期|还款日|到期日)[\\s：:为是]*(\\d{1,2})月(\\d{1,2})[日号]?"
@@ -119,7 +87,7 @@ object SmsFinanceParser {
     )
 
     private val CC_BILL_AMOUNT_PATTERNS = listOf(
-        Regex("(?:还需还款|剩余未还|未还金额|待还金额|全部应还款额|本期应还款额|人民币应还款额|应还款额|应还金额|账单金额|本期账单)[^0-9\\n。；]{0,16}?(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"),
+        Regex("(?:还需还款|剩余应还|剩余未还|未还金额|待还金额|全部应还款额|本期应还款额|人民币应还款额|应还款额|应还金额|账单金额|本期账单)[^0-9\\n。；]{0,16}?(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"),
         Regex("账单[：:]\\s*(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元"),
         Regex("应还(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元")
     )
@@ -129,7 +97,7 @@ object SmsFinanceParser {
     )
 
     private val LOAN_AMOUNT_REGEX = Regex(
-        "(?:应付利息预计为?|应还本息|本期应还|待还金额|待还|账单金额|账单|应还)[^0-9\\n。；]{0,12}?(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
+        "(?:应付利息预计为?|应还本息|扣款人民币|扣款金额为?|本期应还|待还金额|待还|账单金额|账单|应还)[^0-9\\n。；]{0,12}?(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
     )
 
     private val UTILITY_AMOUNT_PATTERNS = listOf(
@@ -138,7 +106,7 @@ object SmsFinanceParser {
     )
 
     private val LOW_BALANCE_REGEX = Regex(
-        "(?:可用余额为?|当前余额为?|账户余额为?)[\\s：:为]*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
+        "(?:可用余额为?|当前余额为?|账户余额为?)[\\s：:为]*(-?[0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
     )
 
     private val TELECOM_AMOUNT_REGEX = Regex(
@@ -148,6 +116,22 @@ object SmsFinanceParser {
     private val SPEND_PATTERNS = listOf(
         Regex("(?:消费|刷卡消费|网上消费|快捷支付|网上支付|扣收ETC费用|消费支出)\\s*(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*(?:元|RMB)?"),
         Regex("支出\\s*(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元")
+    )
+
+    private val AUTO_DEDUCT_REGEX = Regex(
+        "(?:自动收利息支出|自动扣收利息|自动扣款|贷款自动扣款|自动代扣|成功扣收)(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
+    )
+
+    private val DIRECT_REPAY_AMOUNT_REGEX = Regex(
+        "(?:信用卡还款交易|信用卡.*?还款|于\\d{1,2}月\\d{1,2}日还款|信用卡.*?存款)(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
+    )
+
+    private val REMAINING_UNPAID_REGEX = Regex(
+        "仍有(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?未还清"
+    )
+
+    private val DEBIT_OUTFLOW_REGEX = Regex(
+        "借记卡[^。\\n]{0,30}?(?:网上支付支取|手机银行支取(?:\\([^)]*\\))?|快捷支付支取|支取)(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
     )
 
     private val PAID_OFF_PATTERNS = listOf(
@@ -163,53 +147,53 @@ object SmsFinanceParser {
         "应还款额为0.00元"
     )
 
+    /**
+     * Parses raw SMS messages into structured raw bills, transactions, and repayment signals
+     * (without running cross-source merge yet, so callers can combine SMS + Email cleanly).
+     */
+    fun extractRaw(
+        messages: List<RawSmsMessage>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): SmsBatchParseResult {
+        val bills = mutableListOf<ParsedFinanceBill>()
+        val txs = mutableListOf<ParsedFinanceTx>()
+        val repayments = mutableListOf<ParsedRepaymentEvent>()
+
+        for (sms in messages.sortedBy { it.dateMillis }) {
+            val outcome = parseSingle(sms, zoneId)
+            outcome.bill?.let { bills += it }
+            outcome.billSummaryTx?.let { txs += it }
+            outcome.spendTx?.let { txs += it }
+            outcome.repayment?.let { repayments += it }
+        }
+
+        return SmsBatchParseResult(
+            bills = bills,
+            transactions = txs,
+            repayments = repayments,
+            scannedCount = messages.size
+        )
+    }
+
+    /**
+     * Convenience wrapper for SMS-only parsing & 3-layer reconciliation (used by unit tests).
+     */
     fun parseBatch(
         messages: List<RawSmsMessage>,
         zoneId: ZoneId = ZoneId.systemDefault()
     ): SmsBatchParseResult {
-        val sorted = messages.sortedBy { it.dateMillis }
-        val billsByKey = linkedMapOf<String, ParsedSmsBill>()
-        val txByKey = linkedMapOf<String, ParsedSmsTransaction>()
-
-        for (sms in sorted) {
-            val outcome = parseSingle(sms, zoneId)
-
-            outcome.paidOff?.let { signal ->
-                markMatchingBillsPaid(billsByKey, signal)
-            }
-
-            outcome.bill?.let { newBill ->
-                val existing = billsByKey[newBill.dedupKey]
-                if (existing == null) {
-                    billsByKey[newBill.dedupKey] = newBill
-                } else {
-                    billsByKey[newBill.dedupKey] = existing.copy(
-                        smsId = newBill.smsId,
-                        smsDate = maxOf(existing.smsDate, newBill.smsDate),
-                        amountCents = if (newBill.amountCents > 0L) newBill.amountCents else existing.amountCents,
-                        minPayCents = newBill.minPayCents ?: existing.minPayCents,
-                        dueDate = newBill.dueDate ?: existing.dueDate,
-                        rawSnippet = newBill.rawSnippet
-                    )
-                }
-            }
-
-            outcome.billSummaryTx?.let { summaryTx ->
-                val existing = txByKey[summaryTx.dedupKey]
-                if (existing == null || summaryTx.amountCents > existing.amountCents) {
-                    txByKey[summaryTx.dedupKey] = summaryTx
-                }
-            }
-
-            outcome.spendTx?.let { spendTx ->
-                txByKey.putIfAbsent(spendTx.dedupKey, spendTx)
-            }
-        }
-
+        val raw = extractRaw(messages, zoneId)
+        val merged = FinanceCrossSourceMerger.mergeAndReconcile(
+            smsBills = raw.bills,
+            smsTransactions = raw.transactions,
+            smsRepayments = raw.repayments,
+            zoneId = zoneId
+        )
         return SmsBatchParseResult(
-            bills = billsByKey.values.toList(),
-            transactions = txByKey.values.toList(),
-            scannedCount = messages.size
+            bills = merged.bills,
+            transactions = merged.transactions,
+            repayments = raw.repayments,
+            scannedCount = raw.scannedCount
         )
     }
 
@@ -226,20 +210,78 @@ object SmsFinanceParser {
         val smsDate = Instant.ofEpochMilli(sms.dateMillis).atZone(zoneId).toLocalDate()
         val snippet = sanitizeSnippet(body)
 
-        // 1. Check paid-off signal first (must not be a "请于X日前还清" due reminder)
+        // 1. Explicit paid-off signal (e.g. ABC "存款147.52元...10月账单已还清", Zheshang/Ningbo "本期账单已还清")
         if (isPaidOffMessage(body)) {
             val monthHint = extractBillMonth(body, smsDate, null)
+            val paidAmt = DIRECT_REPAY_AMOUNT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents) ?: 0L
             return SmsParseOutcome(
-                paidOff = SmsPaidOffSignal(
+                repayment = ParsedRepaymentEvent(
                     institution = institution,
                     cardLast4 = cardLast4,
-                    smsDate = sms.dateMillis,
-                    billMonthHint = monthHint
+                    amountCents = paidAmt,
+                    eventTime = sms.dateMillis,
+                    billMonthHint = monthHint,
+                    kind = RepaymentKind.EXPLICIT_PAID_OFF,
+                    sourceLabel = "已还清短信"
                 )
             )
         }
 
-        // 2. Credit card bill
+        // 2. Auto-deduction / automatic loan interest payment (e.g. 浙江农信 "您2356账户21日01:10自动收利息支出2049.10")
+        AUTO_DEDUCT_REGEX.find(body)?.let { match ->
+            val amt = parseAmountCents(match.groupValues[1])
+            if (amt != null && amt > 0L && !body.contains("将于")) {
+                return SmsParseOutcome(
+                    repayment = ParsedRepaymentEvent(
+                        institution = institution,
+                        cardLast4 = cardLast4,
+                        amountCents = amt,
+                        eventTime = sms.dateMillis,
+                        kind = RepaymentKind.AUTO_DEDUCT,
+                        sourceLabel = "自动扣款核销"
+                    )
+                )
+            }
+        }
+
+        // 3. Direct partial or full credit-card repayment / deposit (e.g. Ningbo "还款人民币6800.00元，本期人民币账单仍有37.73元未还清")
+        if (isDirectRepaymentMessage(body)) {
+            val amt = DIRECT_REPAY_AMOUNT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents) ?: 0L
+            val remaining = REMAINING_UNPAID_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
+            if (amt > 0L || remaining != null) {
+                return SmsParseOutcome(
+                    repayment = ParsedRepaymentEvent(
+                        institution = institution,
+                        cardLast4 = cardLast4,
+                        amountCents = amt,
+                        remainingCents = remaining,
+                        eventTime = sms.dateMillis,
+                        kind = RepaymentKind.DIRECT_REPAYMENT,
+                        sourceLabel = "还款已核销"
+                    )
+                )
+            }
+        }
+
+        // 4. Cross-bank debit card outflow (for L3 conservative exact-amount matching, e.g. BOC debit 1579)
+        if (body.contains("借记卡") && body.contains("支取") && !body.contains("短信通知服务费")) {
+            val amt = DEBIT_OUTFLOW_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
+            if (amt != null && amt >= 5_000L) {
+                return SmsParseOutcome(
+                    repayment = ParsedRepaymentEvent(
+                        institution = null,
+                        cardLast4 = cardLast4,
+                        amountCents = amt,
+                        eventTime = sms.dateMillis,
+                        kind = RepaymentKind.CROSS_BANK_DEBIT,
+                        sourceLabel = "借记卡同额支取核销"
+                    )
+                )
+            }
+            return SmsParseOutcome()
+        }
+
+        // 5. Credit card bill
         if (isCreditCardBank(institution) && isCreditCardBillMessage(body)) {
             val amountCents = extractFirstAmount(body, CC_BILL_AMOUNT_PATTERNS)
             val dueDate = extractDueDate(body, smsDate)
@@ -247,11 +289,12 @@ object SmsFinanceParser {
                 val billMonth = extractBillMonth(body, smsDate, dueDate)
                     ?: YearMonth.from(dueDate?.minusMonths(1) ?: smsDate).toString()
                 val minPayCents = MIN_PAY_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
+                val isRemainingOnly = body.contains("还需还款") || body.contains("剩余未还") || body.contains("未还金额")
                 val dedupKey = "bill|${BillCategory.CREDIT_CARD.code}|$institution|${cardLast4.orEmpty()}|$billMonth"
-                val bill = ParsedSmsBill(
+                val bill = ParsedFinanceBill(
                     dedupKey = dedupKey,
-                    smsId = sms.id,
-                    smsDate = sms.dateMillis,
+                    sourceId = sms.id,
+                    sourceDate = sms.dateMillis,
                     category = BillCategory.CREDIT_CARD,
                     institution = institution,
                     cardLast4 = cardLast4,
@@ -259,20 +302,21 @@ object SmsFinanceParser {
                     minPayCents = minPayCents,
                     dueDate = dueDate,
                     billMonth = billMonth,
-                    isPaid = false,
-                    rawSnippet = snippet
+                    source = FinanceDataSource.SMS,
+                    rawSnippet = snippet,
+                    isRemainingUpdateOnly = isRemainingOnly
                 )
-                val isRemainingOnly = body.contains("还需还款") || body.contains("剩余未还") || body.contains("未还金额")
                 val summaryTx = if (!isRemainingOnly || body.contains("本期账单")) {
-                    ParsedSmsTransaction(
+                    ParsedFinanceTx(
                         dedupKey = "bill_sum|$institution|${cardLast4.orEmpty()}|$billMonth",
-                        smsId = sms.id,
+                        sourceId = sms.id,
                         bankName = institution,
                         cardLast4 = cardLast4,
                         amountCents = amountCents,
                         txTime = sms.dateMillis,
                         txMonth = billMonth,
                         txType = SmsTxType.BILL_SUMMARY,
+                        source = FinanceDataSource.SMS,
                         summary = "${billMonth.substring(5)}月信用卡账单"
                     )
                 } else {
@@ -282,7 +326,7 @@ object SmsFinanceParser {
             }
         }
 
-        // 3. Loan / consumer credit (rural bank interest, Huabei, Baitiao, Douyin Yuefu, 1688 ChengEShe)
+        // 6. Loan / consumer credit (rural bank interest, CMB loan deduction, Huabei, Baitiao, Douyin Yuefu, 1688)
         if (isLoanOrCreditLineBill(institution, body)) {
             val amountCents = LOAN_AMOUNT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
             val dueDate = extractDueDate(body, smsDate)
@@ -291,58 +335,55 @@ object SmsFinanceParser {
                     ?: YearMonth.from(dueDate).toString()
                 val dedupKey = "bill|${BillCategory.LOAN.code}|$institution|${cardLast4.orEmpty()}|$billMonth"
                 return SmsParseOutcome(
-                    bill = ParsedSmsBill(
+                    bill = ParsedFinanceBill(
                         dedupKey = dedupKey,
-                        smsId = sms.id,
-                        smsDate = sms.dateMillis,
+                        sourceId = sms.id,
+                        sourceDate = sms.dateMillis,
                         category = BillCategory.LOAN,
                         institution = institution,
                         cardLast4 = cardLast4,
                         amountCents = amountCents,
-                        minPayCents = null,
                         dueDate = dueDate,
                         billMonth = billMonth,
-                        isPaid = false,
+                        source = FinanceDataSource.SMS,
                         rawSnippet = snippet
                     )
                 )
             }
         }
 
-        // 4. Utilities (water, gas, electricity)
+        // 7. Utilities (water, gas, electricity)
         if (isUtilityBill(institution, body)) {
             val dueDate = extractDueDate(body, smsDate)
             val arrears = extractFirstAmount(body, UTILITY_AMOUNT_PATTERNS)
             val lowBalance = if (body.contains("低于") || body.contains("余额不足") || body.contains("及时充值")) {
-                LOW_BALANCE_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
+                LOW_BALANCE_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseSignedCents)
             } else {
                 null
             }
-            val amountCents = arrears ?: lowBalance ?: 0L
+            val amountCents = arrears ?: lowBalance?.let { kotlin.math.abs(it) } ?: 0L
             val isUrgentLowBalance = lowBalance != null && arrears == null
             if (dueDate != null || (amountCents > 0L && (body.contains("欠费") || isUrgentLowBalance || body.contains("交清")))) {
                 val billMonth = YearMonth.from(dueDate ?: smsDate).toString()
-                val dedupKey = "bill|${BillCategory.UTILITY.code}|$institution|${billMonth}"
+                val dedupKey = "bill|${BillCategory.UTILITY.code}|$institution|$billMonth"
                 return SmsParseOutcome(
-                    bill = ParsedSmsBill(
+                    bill = ParsedFinanceBill(
                         dedupKey = dedupKey,
-                        smsId = sms.id,
-                        smsDate = sms.dateMillis,
+                        sourceId = sms.id,
+                        sourceDate = sms.dateMillis,
                         category = BillCategory.UTILITY,
                         institution = institution,
-                        cardLast4 = null,
                         amountCents = amountCents,
-                        minPayCents = null,
                         dueDate = dueDate,
                         billMonth = billMonth,
-                        isPaid = false,
+                        source = FinanceDataSource.SMS,
                         rawSnippet = snippet
                     )
                 )
             }
         }
 
-        // 5. Telecom arrears / bills
+        // 8. Telecom arrears / bills
         if (isTelecomBill(institution, body)) {
             val amountCents = TELECOM_AMOUNT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
             val dueDate = extractDueDate(body, smsDate)
@@ -350,51 +391,52 @@ object SmsFinanceParser {
                 val billMonth = YearMonth.from(dueDate ?: smsDate).toString()
                 val dedupKey = "bill|${BillCategory.TELECOM.code}|$institution|$billMonth"
                 return SmsParseOutcome(
-                    bill = ParsedSmsBill(
+                    bill = ParsedFinanceBill(
                         dedupKey = dedupKey,
-                        smsId = sms.id,
-                        smsDate = sms.dateMillis,
+                        sourceId = sms.id,
+                        sourceDate = sms.dateMillis,
                         category = BillCategory.TELECOM,
                         institution = institution,
-                        cardLast4 = null,
                         amountCents = amountCents,
-                        minPayCents = null,
                         dueDate = dueDate,
                         billMonth = billMonth,
-                        isPaid = false,
+                        source = FinanceDataSource.SMS,
                         rawSnippet = snippet
                     )
                 )
             }
         }
 
-        // 6. Cloud / subscription expiry renewal
-        if (isSubscriptionRenewal(institution, body)) {
+        // 9. Cloud / Domain / Membership expiry renewal
+        if (isCloudOrMembershipRenewal(institution, body)) {
             val dueDate = extractDueDate(body, smsDate)
-            if (dueDate != null) {
-                val amountCents = LOAN_AMOUNT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents) ?: 0L
-                val billMonth = YearMonth.from(dueDate).toString()
-                val dedupKey = "bill|${BillCategory.SUBSCRIPTION.code}|$institution|$dueDate"
+            val amountCents = LOAN_AMOUNT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents) ?: 0L
+            if (dueDate != null || (body.contains("已产生欠费") && amountCents > 0L)) {
+                val billMonth = YearMonth.from(dueDate ?: smsDate).toString()
+                val cat = if (institution in setOf("腾讯云", "阿里云") || body.contains("域名") || body.contains("服务器")) {
+                    BillCategory.DOMAIN_CLOUD
+                } else {
+                    BillCategory.MEMBERSHIP
+                }
+                val dedupKey = "bill|${cat.code}|$institution|${dueDate ?: billMonth}"
                 return SmsParseOutcome(
-                    bill = ParsedSmsBill(
+                    bill = ParsedFinanceBill(
                         dedupKey = dedupKey,
-                        smsId = sms.id,
-                        smsDate = sms.dateMillis,
-                        category = BillCategory.SUBSCRIPTION,
+                        sourceId = sms.id,
+                        sourceDate = sms.dateMillis,
+                        category = cat,
                         institution = institution,
-                        cardLast4 = null,
                         amountCents = amountCents,
-                        minPayCents = null,
                         dueDate = dueDate,
                         billMonth = billMonth,
-                        isPaid = false,
+                        source = FinanceDataSource.SMS,
                         rawSnippet = snippet
                     )
                 )
             }
         }
 
-        // 7. Credit card individual spend transaction
+        // 10. Credit card individual spend transaction (fixed: no longer rejected by Ningbo footer "查账还款更方便")
         if (isCreditCardBank(institution) && isCreditCardSpendMessage(body)) {
             val amountCents = extractFirstAmount(body, SPEND_PATTERNS)
             if (amountCents != null && amountCents > 0L) {
@@ -407,15 +449,16 @@ object SmsFinanceParser {
                     "刷卡消费 ${formatYuanPlain(amountCents)}元"
                 }
                 return SmsParseOutcome(
-                    spendTx = ParsedSmsTransaction(
+                    spendTx = ParsedFinanceTx(
                         dedupKey = dedupKey,
-                        smsId = sms.id,
+                        sourceId = sms.id,
                         bankName = institution,
                         cardLast4 = cardLast4,
                         amountCents = amountCents,
                         txTime = sms.dateMillis,
                         txMonth = txMonth,
                         txType = SmsTxType.SPEND,
+                        source = FinanceDataSource.SMS,
                         summary = label
                     )
                 )
@@ -425,43 +468,43 @@ object SmsFinanceParser {
         return SmsParseOutcome()
     }
 
-    private fun markMatchingBillsPaid(
-        billsByKey: MutableMap<String, ParsedSmsBill>,
-        signal: SmsPaidOffSignal
-    ) {
-        val maxWindowMs = 45L * 86_400_000L
-        billsByKey.entries.forEach { entry ->
-            val bill = entry.value
-            if (bill.isPaid) return@forEach
-            if (bill.institution != signal.institution) return@forEach
-            val cardMatches = signal.cardLast4 == null || bill.cardLast4 == null || signal.cardLast4 == bill.cardLast4
-            if (!cardMatches) return@forEach
-            val monthMatches = signal.billMonthHint != null && signal.billMonthHint == bill.billMonth
-            val timeMatches = signal.smsDate >= bill.smsDate && (signal.smsDate - bill.smsDate) <= maxWindowMs
-            if (monthMatches || timeMatches) {
-                entry.setValue(bill.copy(isPaid = true))
-            }
-        }
-    }
-
     private fun isNoise(body: String): Boolean {
-        if (NOISE_KEYWORDS.any { body.contains(it, ignoreCase = true) }) {
+        if (HARD_NOISE_KEYWORDS.any { body.contains(it, ignoreCase = true) }) {
             return true
         }
-        // Promotional installment offers without an actual statement due date
-        if ((body.contains("办理分期") || body.contains("账单分期") || body.contains("专享分期")) &&
-            !body.contains("到期还款日") && !body.contains("应还款额") && !body.contains("本期账单")
+        // Real bill with both 本期账单 + 还款日 (like CITIC Huawei Card) must NOT be filtered as promo
+        val isRealBill = body.contains("本期账单") &&
+            (body.contains("最后还款日") || body.contains("到期还款日") || body.contains("还款日"))
+        if (!isRealBill && (body.contains("办理分期") || body.contains("账单分期") || body.contains("专享分期") || body.contains("消费延期")) &&
+            !body.contains("到期还款日") && !body.contains("应还款额")
         ) {
+            return true
+        }
+        if (!isRealBill && body.contains("限时优惠")) {
             return true
         }
         return false
     }
 
     private fun isPaidOffMessage(body: String): Boolean {
-        if (body.contains("前还清") || body.contains("前请还清") || body.contains("尽快还清") || body.contains("及时还清")) {
+        if (body.contains("前还清") || body.contains("前请还清") || body.contains("尽快还清") ||
+            body.contains("及时还清") || body.contains("未还清")
+        ) {
             return false
         }
         return PAID_OFF_PATTERNS.any { body.contains(it) }
+    }
+
+    private fun isDirectRepaymentMessage(body: String): Boolean {
+        if (body.contains("到期还款日") || body.contains("请按时还款") || body.contains("请及时还款") ||
+            body.contains("请尽快还款") || body.contains("查账还款更方便") || body.contains("已开通")
+        ) {
+            return false
+        }
+        return body.contains("信用卡还款") ||
+            body.contains("的信用卡还款") ||
+            body.contains("未还清") ||
+            (body.contains("信用卡") && body.contains("存款"))
     }
 
     private fun isCreditCardBank(institution: String): Boolean = institution in CREDIT_CARD_BANKS
@@ -477,7 +520,7 @@ object SmsFinanceParser {
             body.contains("还需还款") ||
             body.contains("最低还款额") ||
             body.contains("账单金额") ||
-            (body.contains("本期账单") && (body.contains("还款") || body.contains("元"))) ||
+            (body.contains("本期账单") && (body.contains("还款日") || body.contains("元"))) ||
             (body.contains("月账单") && body.contains("还款日"))
         return hasCardOrStatement && hasBillSignal
     }
@@ -487,9 +530,13 @@ object SmsFinanceParser {
             return (body.contains("账单") || body.contains("待还") || body.contains("应还")) &&
                 (body.contains("还款日") || body.contains("前还清") || body.contains("前还款"))
         }
+        // CMB personal loan scheduled auto-deduction reminder
+        if (body.contains("将于") && body.contains("扣款") && body.contains("存入足够资金")) {
+            return true
+        }
         val isLoan = body.contains("借款合同") || body.contains("应付利息") ||
             body.contains("房贷") || body.contains("车贷") || body.contains("贷款")
-        val hasDue = body.contains("存入足额") || body.contains("应还") || body.contains("应付利息")
+        val hasDue = body.contains("存入足额") || body.contains("存入足够") || body.contains("应还") || body.contains("应付利息")
         return isLoan && hasDue
     }
 
@@ -497,6 +544,8 @@ object SmsFinanceParser {
         val isUtilEntity = institution.contains("水务") || institution.contains("自来水") ||
             institution.contains("燃气") || institution.contains("电力") || institution == "国家电网"
         if (!isUtilEntity) return false
+        // Skip informational monthly statement where prepaid already covered full electricity bill
+        if (body.contains("预收已抵扣") && !body.contains("已低于") && !body.contains("欠费")) return false
         return body.contains("水费") || body.contains("电费") || body.contains("天然气") ||
             body.contains("燃气") || body.contains("欠费") || body.contains("可用余额") ||
             body.contains("智能交费")
@@ -508,19 +557,30 @@ object SmsFinanceParser {
             body.contains("本期应付金额") || body.contains("应缴话费")
     }
 
-    private fun isSubscriptionRenewal(institution: String, body: String): Boolean {
-        if (institution !in setOf("腾讯云", "阿里云")) return false
-        return body.contains("到期") && body.contains("续费")
+    private fun isCloudOrMembershipRenewal(institution: String, body: String): Boolean {
+        if (institution in setOf("腾讯云", "阿里云")) {
+            return (body.contains("到期") && body.contains("续费")) || body.contains("已产生欠费")
+        }
+        return (body.contains("会员") || body.contains("域名") || body.contains("订阅")) &&
+            body.contains("到期") && body.contains("续费")
     }
 
     private fun isCreditCardSpendMessage(body: String): Boolean {
         if (DEBIT_ONLY_KEYWORDS.any { body.contains(it) }) return false
-        if (body.contains("账单") || body.contains("到期还款日") || body.contains("还款") || body.contains("入账")) {
+        // Strip harmless footer promo text (e.g. Ningbo Bank "查账还款更方便") before checking exclusions
+        val coreBody = body
+            .replace("查账还款更方便", "")
+            .replace("还款更方便", "")
+        if (coreBody.contains("账单") || coreBody.contains("到期还款日") || coreBody.contains("最后还款日") ||
+            coreBody.contains("信用卡还款") || coreBody.contains("的信用卡还款") || coreBody.contains("入账") ||
+            coreBody.contains("存款") || coreBody.contains("已开通") || coreBody.contains("核对") ||
+            coreBody.contains("申请消费分期")
+        ) {
             return false
         }
-        val mentionsCreditCard = body.contains("信用卡")
-        val hasSpendVerb = body.contains("消费") || body.contains("刷卡") ||
-            body.contains("扣收ETC费用") || body.contains("快捷支付") || body.contains("网上支付")
+        val mentionsCreditCard = coreBody.contains("信用卡")
+        val hasSpendVerb = coreBody.contains("消费") || coreBody.contains("刷卡") ||
+            coreBody.contains("扣收ETC费用") || coreBody.contains("快捷支付") || coreBody.contains("网上支付")
         return mentionsCreditCard && hasSpendVerb
     }
 
@@ -562,14 +622,12 @@ object SmsFinanceParser {
         }
         if (byAddress != null) return byAddress
 
-        // Fallback to raw signature if utility/bank-like
         val fallbackSig = signatures.firstOrNull { sig ->
             sig.contains("银行") || sig.contains("水务") || sig.contains("燃气") ||
                 sig.contains("电力") || sig.contains("农信") || sig.contains("农商")
         }
         if (fallbackSig != null) return fallbackSig
 
-        // Fallback keyword in body
         return when {
             body.contains("花呗") -> "花呗"
             body.contains("白条") -> "京东白条"
@@ -583,7 +641,7 @@ object SmsFinanceParser {
         }
     }
 
-    private fun normalizeInstitution(raw: String): String? = when {
+    internal fun normalizeInstitution(raw: String): String? = when {
         raw.contains("农业银行") || raw.contains("农行") -> "农业银行"
         raw.contains("宁波银行") -> "宁波银行"
         raw.contains("浙商银行") -> "浙商银行"
@@ -606,8 +664,8 @@ object SmsFinanceParser {
         raw.contains("北京银行") -> "北京银行"
         raw.contains("南京银行") -> "南京银行"
         raw.contains("江苏银行") -> "江苏银行"
+        raw.contains("浙江农信") || raw.contains("仙居农商") -> "浙江农信"
         raw.contains("农商") -> raw
-        raw.contains("浙江农信") -> "浙江农信"
         raw.contains("花呗") -> "花呗"
         raw.contains("京东金融") || raw.contains("白条") -> "京东白条"
         raw.contains("抖音月付") -> "抖音月付"
@@ -697,6 +755,13 @@ object SmsFinanceParser {
         val cleaned = raw.replace(",", "").trim()
         val value = cleaned.toDoubleOrNull() ?: return null
         if (value <= 0.0 || value > 1_000_000.0) return null
+        return (value * 100.0).roundToLong()
+    }
+
+    private fun parseSignedCents(raw: String): Long? {
+        val cleaned = raw.replace(",", "").trim()
+        val value = cleaned.toDoubleOrNull() ?: return null
+        if (kotlin.math.abs(value) > 1_000_000.0) return null
         return (value * 100.0).roundToLong()
     }
 

@@ -24,7 +24,8 @@ interface SmsFinanceDao {
     @Query(
         """
         SELECT * FROM sms_bills
-        ORDER BY isPaid ASC,
+        ORDER BY isDismissed ASC,
+            isPaid ASC,
             CASE WHEN dueDateEpochDay IS NULL THEN 0 ELSE 1 END ASC,
             dueDateEpochDay ASC,
             smsDate DESC
@@ -53,17 +54,28 @@ interface SmsFinanceDao {
     @Query("UPDATE sms_bills SET linkedAlarmId = :newAlarmId WHERE linkedAlarmId = :oldAlarmId")
     suspend fun remapLinkedAlarmId(oldAlarmId: Long, newAlarmId: Long)
 
-    @Query("UPDATE sms_bills SET isPaid = :isPaid, updatedAt = :updatedAt WHERE id = :billId")
-    suspend fun markBillPaid(billId: Long, isPaid: Int, updatedAt: Long)
+    @Query("UPDATE sms_bills SET isPaid = :isPaid, paidReason = :paidReason, updatedAt = :updatedAt WHERE id = :billId")
+    suspend fun markBillPaid(billId: Long, isPaid: Int, paidReason: String?, updatedAt: Long)
+
+    @Query("UPDATE sms_bills SET isDismissed = :isDismissed, linkedAlarmId = NULL, updatedAt = :updatedAt WHERE id = :billId")
+    suspend fun setBillDismissed(billId: Long, isDismissed: Int, updatedAt: Long)
+
+    @Query("UPDATE sms_bills SET isDismissed = 1, linkedAlarmId = NULL, updatedAt = :updatedAt WHERE institution = :institution")
+    suspend fun dismissBillsByInstitution(institution: String, updatedAt: Long)
+
+    @Query("SELECT * FROM sms_bills WHERE institution = :institution AND linkedAlarmId IS NOT NULL")
+    suspend fun getLinkedBillsByInstitution(institution: String): List<SmsBillEntity>
 
     @Query("DELETE FROM sms_bills")
     suspend fun deleteAllBills()
+
+    // --- Transactions (RMB spending analytics) ---
 
     @Query(
         """
         SELECT txMonth, SUM(amountCents) AS totalCents, COUNT(*) AS txCount
         FROM sms_transactions
-        WHERE txType = :txType
+        WHERE txType = :txType AND currency = 'CNY'
         GROUP BY txMonth
         ORDER BY txMonth DESC
         """
@@ -74,7 +86,7 @@ interface SmsFinanceDao {
         """
         SELECT bankName, SUM(amountCents) AS totalCents, COUNT(*) AS txCount
         FROM sms_transactions
-        WHERE txType = :txType AND txMonth = :txMonth
+        WHERE txType = :txType AND txMonth = :txMonth AND currency = 'CNY'
         GROUP BY bankName
         ORDER BY totalCents DESC, txCount DESC
         """
@@ -85,7 +97,7 @@ interface SmsFinanceDao {
         """
         SELECT bankName, SUM(amountCents) AS totalCents, COUNT(*) AS txCount
         FROM sms_transactions
-        WHERE txType = :txType
+        WHERE txType = :txType AND currency = 'CNY'
         GROUP BY bankName
         ORDER BY totalCents DESC, txCount DESC
         """
@@ -95,7 +107,7 @@ interface SmsFinanceDao {
     @Query(
         """
         SELECT * FROM sms_transactions
-        WHERE txType = :txType AND txMonth = :txMonth
+        WHERE txType = :txType AND txMonth = :txMonth AND currency = 'CNY'
         ORDER BY txTime DESC
         """
     )
@@ -104,15 +116,67 @@ interface SmsFinanceDao {
     @Query(
         """
         SELECT * FROM sms_transactions
-        WHERE txType = :txType
+        WHERE txType = :txType AND currency = 'CNY'
         ORDER BY txTime DESC
         """
     )
     fun observeAllTransactions(txType: String): Flow<List<SmsTransactionEntity>>
+
+    @Query("SELECT * FROM sms_transactions")
+    suspend fun getAllTransactions(): List<SmsTransactionEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTransactions(transactions: List<SmsTransactionEntity>)
 
     @Query("DELETE FROM sms_transactions")
     suspend fun deleteAllTransactions()
+
+    // --- Email Accounts ---
+
+    @Query("SELECT * FROM email_accounts ORDER BY createdAt ASC")
+    fun observeEmailAccounts(): Flow<List<EmailAccountEntity>>
+
+    @Query("SELECT * FROM email_accounts WHERE enabled = 1 ORDER BY createdAt ASC")
+    suspend fun getEnabledEmailAccounts(): List<EmailAccountEntity>
+
+    @Query("SELECT * FROM email_accounts WHERE id = :id LIMIT 1")
+    suspend fun getEmailAccountById(id: Long): EmailAccountEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEmailAccount(account: EmailAccountEntity): Long
+
+    @Query(
+        """
+        UPDATE email_accounts
+        SET lastUid = :lastUid,
+            lastUidValidity = :lastUidValidity,
+            lastSyncAt = :lastSyncAt,
+            lastSyncStatus = :status
+        WHERE id = :id
+        """
+    )
+    suspend fun updateEmailSyncCursor(
+        id: Long,
+        lastUid: Long,
+        lastUidValidity: Long,
+        lastSyncAt: Long,
+        status: String
+    )
+
+    @Query("DELETE FROM email_accounts WHERE id = :id")
+    suspend fun deleteEmailAccount(id: Long)
+
+    // --- Blocked Institutions ---
+
+    @Query("SELECT * FROM finance_blocked_sources ORDER BY createdAt DESC")
+    fun observeBlockedSources(): Flow<List<FinanceBlockedSourceEntity>>
+
+    @Query("SELECT institution FROM finance_blocked_sources")
+    suspend fun getBlockedInstitutions(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun addBlockedSource(entity: FinanceBlockedSourceEntity)
+
+    @Query("DELETE FROM finance_blocked_sources WHERE institution = :institution")
+    suspend fun removeBlockedSource(institution: String)
 }

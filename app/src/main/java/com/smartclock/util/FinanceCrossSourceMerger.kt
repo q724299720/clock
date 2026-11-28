@@ -1,0 +1,439 @@
+package com.smartclock.util
+
+import com.smartclock.domain.model.BillCategory
+import com.smartclock.domain.model.FinanceDataSource
+import com.smartclock.domain.model.SmsTxType
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+
+enum class RepaymentKind {
+    EXPLICIT_PAID_OFF,
+    AUTO_DEDUCT,
+    DIRECT_REPAYMENT,
+    CROSS_BANK_DEBIT
+}
+
+data class ParsedFinanceBill(
+    val dedupKey: String,
+    val sourceId: Long,
+    val sourceDate: Long,
+    val category: BillCategory,
+    val institution: String,
+    val cardLast4: String? = null,
+    val itemTitle: String? = null,
+    val amountCents: Long,
+    val minPayCents: Long? = null,
+    val dueDate: LocalDate? = null,
+    val billMonth: String,
+    val currency: String = "CNY",
+    val source: FinanceDataSource = FinanceDataSource.SMS,
+    val isPaid: Boolean = false,
+    val paidCents: Long = 0L,
+    val paidReason: String? = null,
+    val rawSnippet: String,
+    val isRemainingUpdateOnly: Boolean = false
+)
+
+data class ParsedFinanceTx(
+    val dedupKey: String,
+    val sourceId: Long,
+    val bankName: String,
+    val cardLast4: String? = null,
+    val amountCents: Long,
+    val txTime: Long,
+    val txMonth: String,
+    val txType: SmsTxType,
+    val currency: String = "CNY",
+    val source: FinanceDataSource = FinanceDataSource.SMS,
+    val summary: String,
+    val merchant: String? = null
+)
+
+data class ParsedRepaymentEvent(
+    val institution: String?,
+    val cardLast4: String? = null,
+    val amountCents: Long = 0L,
+    val remainingCents: Long? = null,
+    val eventTime: Long,
+    val billMonthHint: String? = null,
+    val kind: RepaymentKind,
+    val sourceLabel: String,
+    val currency: String = "CNY"
+)
+
+data class MergedFinanceResult(
+    val bills: List<ParsedFinanceBill>,
+    val transactions: List<ParsedFinanceTx>
+)
+
+/**
+ * Unified cross-source merger and 3-layer repayment reconciliation engine for SMS + Email.
+ *
+ * - Merges duplicate bills across SMS and Email into MERGED while preserving complete fields.
+ * - Merges duplicate spend transactions across SMS <-> Email within +-2 days & exact amount,
+ *   enriching merchant name from email statements without double-counting.
+ * - Runs 3-layer repayment reconciliation:
+ *   L1: Explicit paid-off / auto-deduction / bank-reported remaining unpaid update.
+ *   L2: Same-institution FIFO multi-payment cumulative matching.
+ *   L3: Conservative cross-bank debit exact-amount matching (>= 50 CNY, 1-to-1 non-reusable).
+ */
+object FinanceCrossSourceMerger {
+
+    private const val TWO_DAYS_MS = 2L * 86_400_000L
+    private const val ONE_DAY_MS = 86_400_000L
+    private const val L3_MIN_AMOUNT_CENTS = 5_000L // 50.00 CNY
+
+    fun mergeAndReconcile(
+        smsBills: List<ParsedFinanceBill>,
+        smsTransactions: List<ParsedFinanceTx>,
+        smsRepayments: List<ParsedRepaymentEvent>,
+        emailBills: List<ParsedFinanceBill> = emptyList(),
+        emailTransactions: List<ParsedFinanceTx> = emptyList(),
+        emailRepayments: List<ParsedRepaymentEvent> = emptyList(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): MergedFinanceResult {
+        // 1. Merge bills across SMS + Email chronologically
+        val billsByKey = linkedMapOf<String, MutableBill>()
+        val allBills = (smsBills + emailBills).sortedBy { it.sourceDate }
+        for (incoming in allBills) {
+            val existing = billsByKey[incoming.dedupKey]
+            if (existing == null) {
+                billsByKey[incoming.dedupKey] = MutableBill(incoming)
+            } else {
+                existing.mergeFrom(incoming)
+            }
+        }
+
+        // 2. Run 3-layer repayment reconciliation
+        val allRepayments = (smsRepayments + emailRepayments).sortedBy { it.eventTime }
+        val billsList = billsByKey.values.toList()
+
+        // Pass 1: L1 + L2 (explicit paid-off, auto-deduct, direct single/multi repayments)
+        for (event in allRepayments) {
+            if (event.kind == RepaymentKind.CROSS_BANK_DEBIT) continue
+            applySameInstitutionRepayment(billsList, event, zoneId)
+        }
+
+        // Pass 2: L3 (conservative cross-bank debit exact-amount matching)
+        val debits = allRepayments
+            .filter { it.kind == RepaymentKind.CROSS_BANK_DEBIT && it.amountCents >= L3_MIN_AMOUNT_CENTS }
+            .toMutableList()
+        if (debits.isNotEmpty()) {
+            applyCrossBankDebitReconciliation(billsList, debits, zoneId)
+        }
+
+        // 3. Cross-source transaction deduplication & enrichment
+        val mergedTxs = mergeTransactions(smsTransactions, emailTransactions)
+
+        return MergedFinanceResult(
+            bills = billsList.map { it.toImmutable() },
+            transactions = mergedTxs
+        )
+    }
+
+    private fun applySameInstitutionRepayment(
+        bills: List<MutableBill>,
+        event: ParsedRepaymentEvent,
+        zoneId: ZoneId
+    ) {
+        val inst = event.institution ?: return
+        val candidates = bills.filter { bill ->
+            if (bill.isPaid) return@filter false
+            if (bill.institution != inst) return@filter false
+            if (bill.currency != event.currency) return@filter false
+            val cardOk = event.cardLast4 == null || bill.cardLast4 == null || event.cardLast4 == bill.cardLast4
+            if (!cardOk) return@filter false
+            isEventInBillWindow(bill, event, zoneId)
+        }.sortedWith(
+            compareByDescending<MutableBill> {
+                event.billMonthHint != null && it.billMonth == event.billMonthHint
+            }.thenBy { it.dueDate ?: LocalDate.MAX }
+                .thenBy { it.sourceDate }
+        )
+
+        if (candidates.isEmpty()) return
+
+        when (event.kind) {
+            RepaymentKind.EXPLICIT_PAID_OFF -> {
+                val target = candidates.first()
+                target.isPaid = true
+                target.paidCents = maxOf(target.paidCents, event.amountCents, target.amountCents)
+                target.paidReason = event.sourceLabel
+            }
+
+            RepaymentKind.AUTO_DEDUCT -> {
+                val target = candidates.first()
+                target.paidCents += event.amountCents
+                target.repaymentCount++
+                // Allow +-1.00 CNY tolerance for estimated vs actual loan interest auto-deduction
+                val tolerance = if (target.category == BillCategory.LOAN) 100L else 1L
+                if (target.amountCents == 0L || target.paidCents >= target.amountCents - tolerance) {
+                    target.isPaid = true
+                    target.paidCents = maxOf(target.paidCents, target.amountCents)
+                    target.paidReason = event.sourceLabel
+                }
+            }
+
+            RepaymentKind.DIRECT_REPAYMENT -> {
+                val target = candidates.first()
+                val explicitRemaining = event.remainingCents
+                if (explicitRemaining != null) {
+                    target.repaymentCount++
+                    if (explicitRemaining <= 0L) {
+                        target.isPaid = true
+                        target.paidCents = maxOf(target.paidCents + event.amountCents, target.amountCents)
+                        target.paidReason = "已还清"
+                    } else {
+                        val impliedPaid = (target.amountCents - explicitRemaining).coerceAtLeast(0L)
+                        target.paidCents = maxOf(target.paidCents + event.amountCents, impliedPaid)
+                            .coerceAtMost((target.amountCents - explicitRemaining).coerceAtLeast(0L))
+                        // Ensure effective remaining matches bank's authoritative remainingCents
+                        if (target.amountCents < explicitRemaining) {
+                            target.amountCents = explicitRemaining + event.amountCents
+                            target.paidCents = event.amountCents
+                        } else {
+                            target.paidCents = target.amountCents - explicitRemaining
+                        }
+                    }
+                } else {
+                    // FIFO accumulation across matching unpaid bills for multi-payment repayment
+                    var pool = event.amountCents
+                    for (bill in candidates) {
+                        if (pool <= 0L) break
+                        val needed = (bill.amountCents - bill.paidCents).coerceAtLeast(0L)
+                        if (needed == 0L) continue
+                        val applied = minOf(pool, needed)
+                        bill.paidCents += applied
+                        bill.repaymentCount++
+                        pool -= applied
+                        if (bill.paidCents >= bill.amountCents - 1L) {
+                            bill.isPaid = true
+                            bill.paidReason = if (bill.repaymentCount > 1) "多笔累计还清" else event.sourceLabel
+                        }
+                    }
+                }
+            }
+
+            RepaymentKind.CROSS_BANK_DEBIT -> Unit
+        }
+    }
+
+    private fun applyCrossBankDebitReconciliation(
+        bills: List<MutableBill>,
+        debits: MutableList<ParsedRepaymentEvent>,
+        zoneId: ZoneId
+    ) {
+        val usedIndices = hashSetOf<Int>()
+        val targetBills = bills
+            .filter {
+                !it.isPaid &&
+                    it.currency == "CNY" &&
+                    (it.category == BillCategory.CREDIT_CARD || it.category == BillCategory.LOAN) &&
+                    it.remainingCents >= L3_MIN_AMOUNT_CENTS
+            }
+            .sortedBy { it.dueDate ?: LocalDate.MAX }
+
+        for (bill in targetBills) {
+            val remaining = bill.remainingCents
+            val windowStart = bill.sourceDate - ONE_DAY_MS
+            val windowEnd = (bill.dueDate?.plusDays(3)
+                ?: Instant.ofEpochMilli(bill.sourceDate).atZone(zoneId).toLocalDate().plusDays(35))
+                .plusDays(1)
+                .atStartOfDay(zoneId)
+                .toInstant()
+                .toEpochMilli()
+
+            // 1) Exact single-debit match (to the exact cent)
+            val exactIdx = debits.indices.firstOrNull { idx ->
+                idx !in usedIndices &&
+                    debits[idx].amountCents == remaining &&
+                    debits[idx].eventTime in windowStart..windowEnd
+            }
+            if (exactIdx != null) {
+                usedIndices += exactIdx
+                bill.isPaid = true
+                bill.paidCents = bill.amountCents
+                bill.paidReason = "借记卡同额支取核销"
+                continue
+            }
+
+            // 2) Same-day 2-transfer sum match (for split repayment from debit card)
+            val eligibleIdx = debits.indices.filter { idx ->
+                idx !in usedIndices &&
+                    debits[idx].amountCents in L3_MIN_AMOUNT_CENTS until remaining &&
+                    debits[idx].eventTime in windowStart..windowEnd
+            }
+            var matchedPair: Pair<Int, Int>? = null
+            outer@ for (i in eligibleIdx.indices) {
+                val idxA = eligibleIdx[i]
+                val dateA = Instant.ofEpochMilli(debits[idxA].eventTime).atZone(zoneId).toLocalDate()
+                for (j in i + 1 until eligibleIdx.size) {
+                    val idxB = eligibleIdx[j]
+                    val dateB = Instant.ofEpochMilli(debits[idxB].eventTime).atZone(zoneId).toLocalDate()
+                    if (dateA == dateB && debits[idxA].amountCents + debits[idxB].amountCents == remaining) {
+                        matchedPair = idxA to idxB
+                        break@outer
+                    }
+                }
+            }
+            if (matchedPair != null) {
+                usedIndices += matchedPair.first
+                usedIndices += matchedPair.second
+                bill.isPaid = true
+                bill.paidCents = bill.amountCents
+                bill.paidReason = "多笔同额支取核销"
+            }
+        }
+    }
+
+    private fun isEventInBillWindow(
+        bill: MutableBill,
+        event: ParsedRepaymentEvent,
+        zoneId: ZoneId
+    ): Boolean {
+        if (event.billMonthHint != null && event.billMonthHint == bill.billMonth) {
+            return true
+        }
+        val windowStart = bill.sourceDate - ONE_DAY_MS
+        val dueEnd = (bill.dueDate?.plusDays(12)
+            ?: Instant.ofEpochMilli(bill.sourceDate).atZone(zoneId).toLocalDate().plusDays(45))
+            .plusDays(1)
+            .atStartOfDay(zoneId)
+            .toInstant()
+            .toEpochMilli()
+        return event.eventTime in windowStart..dueEnd
+    }
+
+    private fun mergeTransactions(
+        smsTransactions: List<ParsedFinanceTx>,
+        emailTransactions: List<ParsedFinanceTx>
+    ): List<ParsedFinanceTx> {
+        val resultByKey = linkedMapOf<String, ParsedFinanceTx>()
+
+        // Seed SMS transactions first
+        for (tx in smsTransactions) {
+            val existing = resultByKey[tx.dedupKey]
+            if (existing == null || (tx.txType == SmsTxType.BILL_SUMMARY && tx.amountCents > existing.amountCents)) {
+                resultByKey[tx.dedupKey] = tx
+            }
+        }
+
+        // Merge Email transactions with cross-source deduplication
+        for (emailTx in emailTransactions) {
+            if (emailTx.txType == SmsTxType.BILL_SUMMARY) {
+                val existing = resultByKey[emailTx.dedupKey]
+                if (existing == null) {
+                    resultByKey[emailTx.dedupKey] = emailTx
+                } else {
+                    resultByKey[emailTx.dedupKey] = existing.copy(
+                        amountCents = maxOf(existing.amountCents, emailTx.amountCents),
+                        source = combineSource(existing.source, emailTx.source),
+                        merchant = existing.merchant ?: emailTx.merchant
+                    )
+                }
+                continue
+            }
+
+            // SPEND: try to match an existing SMS spend transaction within +-2 days & exact amount
+            val matchedEntry = resultByKey.entries.firstOrNull { (_, existing) ->
+                existing.txType == SmsTxType.SPEND &&
+                    existing.source == FinanceDataSource.SMS &&
+                    existing.bankName == emailTx.bankName &&
+                    existing.currency == emailTx.currency &&
+                    existing.amountCents == emailTx.amountCents &&
+                    (existing.cardLast4 == null || emailTx.cardLast4 == null || existing.cardLast4 == emailTx.cardLast4) &&
+                    kotlin.math.abs(existing.txTime - emailTx.txTime) <= TWO_DAYS_MS
+            }
+            if (matchedEntry != null) {
+                val smsTx = matchedEntry.value
+                val enrichedMerchant = emailTx.merchant?.takeIf { it.isNotBlank() } ?: smsTx.merchant
+                val enrichedSummary = enrichedMerchant ?: smsTx.summary
+                resultByKey[matchedEntry.key] = smsTx.copy(
+                    source = FinanceDataSource.MERGED,
+                    merchant = enrichedMerchant,
+                    summary = enrichedSummary,
+                    cardLast4 = smsTx.cardLast4 ?: emailTx.cardLast4
+                )
+            } else {
+                resultByKey.putIfAbsent(emailTx.dedupKey, emailTx)
+            }
+        }
+
+        return resultByKey.values.toList()
+    }
+
+    private fun combineSource(a: FinanceDataSource, b: FinanceDataSource): FinanceDataSource =
+        if (a == b) a else FinanceDataSource.MERGED
+
+    private class MutableBill(initial: ParsedFinanceBill) {
+        val dedupKey: String = initial.dedupKey
+        var sourceId: Long = initial.sourceId
+        var sourceDate: Long = initial.sourceDate
+        val category: BillCategory = initial.category
+        val institution: String = initial.institution
+        var cardLast4: String? = initial.cardLast4
+        var itemTitle: String? = initial.itemTitle
+        var amountCents: Long = initial.amountCents
+        var minPayCents: Long? = initial.minPayCents
+        var dueDate: LocalDate? = initial.dueDate
+        val billMonth: String = initial.billMonth
+        val currency: String = initial.currency
+        var source: FinanceDataSource = initial.source
+        var isPaid: Boolean = initial.isPaid
+        var paidCents: Long = initial.paidCents
+        var paidReason: String? = initial.paidReason
+        var rawSnippet: String = initial.rawSnippet
+        var repaymentCount: Int = 0
+
+        val remainingCents: Long
+            get() = if (isPaid) 0L else (amountCents - paidCents).coerceAtLeast(0L)
+
+        fun mergeFrom(incoming: ParsedFinanceBill) {
+            source = combineSource(source, incoming.source)
+            cardLast4 = cardLast4 ?: incoming.cardLast4
+            itemTitle = itemTitle ?: incoming.itemTitle
+            minPayCents = incoming.minPayCents ?: minPayCents
+            dueDate = incoming.dueDate ?: dueDate
+            if (incoming.sourceDate >= sourceDate) {
+                sourceId = incoming.sourceId
+                sourceDate = incoming.sourceDate
+                rawSnippet = incoming.rawSnippet
+            }
+            if (incoming.amountCents > 0L) {
+                if (incoming.isRemainingUpdateOnly && amountCents > incoming.amountCents) {
+                    // Bank sent an updated remaining-unpaid reminder (e.g. 6899.23 -> 6837.73)
+                    val impliedPaid = amountCents - incoming.amountCents
+                    paidCents = maxOf(paidCents, impliedPaid)
+                } else {
+                    amountCents = maxOf(amountCents, incoming.amountCents)
+                }
+            }
+            if (incoming.isPaid) {
+                isPaid = true
+                paidCents = maxOf(paidCents, incoming.paidCents, amountCents)
+                paidReason = incoming.paidReason ?: paidReason
+            }
+        }
+
+        fun toImmutable(): ParsedFinanceBill = ParsedFinanceBill(
+            dedupKey = dedupKey,
+            sourceId = sourceId,
+            sourceDate = sourceDate,
+            category = category,
+            institution = institution,
+            cardLast4 = cardLast4,
+            itemTitle = itemTitle,
+            amountCents = amountCents,
+            minPayCents = minPayCents,
+            dueDate = dueDate,
+            billMonth = billMonth,
+            currency = currency,
+            source = source,
+            isPaid = isPaid,
+            paidCents = paidCents,
+            paidReason = paidReason,
+            rawSnippet = rawSnippet
+        )
+    }
+}

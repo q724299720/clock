@@ -10,9 +10,11 @@ import androidx.room.RoomDatabase
         AlarmOccurrenceEntity::class,
         DeletedAlarmEntity::class,
         SmsBillEntity::class,
-        SmsTransactionEntity::class
+        SmsTransactionEntity::class,
+        EmailAccountEntity::class,
+        FinanceBlockedSourceEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

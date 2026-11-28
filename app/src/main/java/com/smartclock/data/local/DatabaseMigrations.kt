@@ -207,4 +207,52 @@ object DatabaseMigrations {
             )
         }
     }
+
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE sms_bills ADD COLUMN currency TEXT NOT NULL DEFAULT 'CNY'")
+            db.execSQL("ALTER TABLE sms_bills ADD COLUMN source TEXT NOT NULL DEFAULT 'SMS'")
+            db.execSQL("ALTER TABLE sms_bills ADD COLUMN paidCents INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sms_bills ADD COLUMN paidReason TEXT")
+            db.execSQL("ALTER TABLE sms_bills ADD COLUMN isDismissed INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE sms_bills ADD COLUMN itemTitle TEXT")
+
+            db.execSQL("ALTER TABLE sms_transactions ADD COLUMN currency TEXT NOT NULL DEFAULT 'CNY'")
+            db.execSQL("ALTER TABLE sms_transactions ADD COLUMN source TEXT NOT NULL DEFAULT 'SMS'")
+            db.execSQL("ALTER TABLE sms_transactions ADD COLUMN merchant TEXT")
+
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS email_accounts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    email TEXT NOT NULL,
+                    provider TEXT NOT NULL,
+                    imapHost TEXT NOT NULL,
+                    imapPort INTEGER NOT NULL,
+                    encryptedPassword TEXT NOT NULL,
+                    enabled INTEGER NOT NULL,
+                    lastUid INTEGER NOT NULL,
+                    lastUidValidity INTEGER NOT NULL,
+                    lastSyncAt INTEGER NOT NULL,
+                    lastSyncStatus TEXT,
+                    createdAt INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS index_email_accounts_email
+                ON email_accounts(email)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS finance_blocked_sources (
+                    institution TEXT PRIMARY KEY NOT NULL,
+                    createdAt INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+    }
 }

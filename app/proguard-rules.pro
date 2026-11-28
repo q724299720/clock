@@ -47,6 +47,18 @@
 # Chinese Lunar & Holiday library
 -keep class com.nlf.calendar.** { *; }
 
+# JavaMail / AndroidMail (IMAP SSL) & Jsoup (HTML email parsing)
+-keep class javax.mail.** { *; }
+-keep class com.sun.mail.** { *; }
+-keep class javax.activation.** { *; }
+-keep class org.jsoup.** { *; }
+-dontwarn javax.mail.**
+-dontwarn com.sun.mail.**
+-dontwarn javax.activation.**
+-dontwarn java.awt.**
+-dontwarn java.beans.**
+-dontwarn org.jsoup.**
+
 # OkHttp3 optional platform providers
 -dontwarn okhttp3.**
 -dontwarn okio.**

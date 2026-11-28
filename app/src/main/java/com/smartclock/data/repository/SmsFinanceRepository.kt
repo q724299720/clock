@@ -1,7 +1,13 @@
 package com.smartclock.data.repository
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import com.smartclock.data.local.BankSpendRow
+import com.smartclock.data.local.EmailAccountEntity
+import com.smartclock.data.local.FinanceBlockedSourceEntity
+import com.smartclock.data.local.ImapEmailClient
 import com.smartclock.data.local.MonthlySpendRow
 import com.smartclock.data.local.SessionStore
 import com.smartclock.data.local.SmsBillEntity
@@ -18,14 +24,22 @@ import com.smartclock.domain.model.AlarmType
 import com.smartclock.domain.model.AlertPolicy
 import com.smartclock.domain.model.BankSpendSummary
 import com.smartclock.domain.model.BillCategory
+import com.smartclock.domain.model.EmailAccount
+import com.smartclock.domain.model.EmailProvider
+import com.smartclock.domain.model.FinanceDataSource
 import com.smartclock.domain.model.MonthlySpendSummary
 import com.smartclock.domain.model.SmsBill
 import com.smartclock.domain.model.SmsTransaction
 import com.smartclock.domain.model.SmsTxType
-import com.smartclock.domain.model.formatYuan
-import com.smartclock.domain.model.formatYuanPlain
+import com.smartclock.domain.model.formatMoney
 import com.smartclock.service.AlarmScheduler
 import com.smartclock.util.BillReminderScheduleCalculator
+import com.smartclock.util.CryptoUtil
+import com.smartclock.util.EmailFinanceParser
+import com.smartclock.util.FinanceCrossSourceMerger
+import com.smartclock.util.ParsedFinanceBill
+import com.smartclock.util.ParsedFinanceTx
+import com.smartclock.util.ParsedRepaymentEvent
 import com.smartclock.util.SmsFinanceParser
 import com.smartclock.widget.WidgetUpdater
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -43,9 +57,12 @@ import javax.inject.Singleton
 
 data class SmsScanSummary(
     val scannedSmsCount: Int,
+    val scannedEmailCount: Int,
     val billCount: Int,
     val transactionCount: Int,
-    val autoReconciledPaidCount: Int
+    val autoReconciledPaidCount: Int,
+    val autoCreatedReminderCount: Int,
+    val emailErrors: List<String> = emptyList()
 )
 
 data class BatchReminderResult(
@@ -57,6 +74,7 @@ data class BatchReminderResult(
 class SmsFinanceRepository @Inject constructor(
     private val dao: SmsFinanceDao,
     private val scanner: SmsFinanceScanner,
+    private val imapClient: ImapEmailClient,
     private val metaStore: SmsFinanceMetaStore,
     private val alarmRepository: AlarmRepository,
     private val alarmScheduler: AlarmScheduler,
@@ -69,6 +87,12 @@ class SmsFinanceRepository @Inject constructor(
 
     fun observeAllBills(): Flow<List<SmsBill>> =
         dao.observeAllBills().map { list -> list.map { it.toDomain() } }
+
+    fun observeEmailAccounts(): Flow<List<EmailAccount>> =
+        dao.observeEmailAccounts().map { list -> list.map { it.toDomain() } }
+
+    fun observeBlockedSources(): Flow<List<String>> =
+        dao.observeBlockedSources().map { list -> list.map { it.institution } }
 
     fun observeMonthlyTotals(txType: SmsTxType): Flow<List<MonthlySpendSummary>> =
         dao.observeMonthlyTotals(txType.code).map { rows ->
@@ -95,17 +119,82 @@ class SmsFinanceRepository @Inject constructor(
             list.map { it.toDomain() }
         }
 
-    /**
-     * Scans local SMS inbox, parses bills & credit card spending strictly on-device,
-     * reconciles paid-off notifications, and persists to local Room tables.
-     * Does NOT automatically create alarms — user triggers one-tap or per-bill reminder creation.
-     */
-    suspend fun scanLocalSms(monthsBack: Int = 12): SmsScanSummary {
+    // --- Email Account Management (100% local, Keystore AES-GCM encrypted) ---
+
+    suspend fun testEmailConnection(
+        email: String,
+        host: String,
+        port: Int,
+        authCode: String,
+        provider: EmailProvider
+    ): Result<Int> = imapClient.testConnection(
+        email = email.trim(),
+        host = host.trim(),
+        port = port,
+        password = authCode.trim(),
+        provider = provider
+    )
+
+    suspend fun saveEmailAccount(
+        email: String,
+        provider: EmailProvider,
+        host: String,
+        port: Int,
+        authCode: String
+    ): Long {
+        val now = System.currentTimeMillis()
+        val encrypted = CryptoUtil.encrypt(authCode.trim())
+        val entity = EmailAccountEntity(
+            email = email.trim(),
+            provider = provider.code,
+            imapHost = host.trim().ifBlank { provider.defaultHost },
+            imapPort = port.coerceIn(1, 65535),
+            encryptedPassword = encrypted,
+            enabled = 1,
+            createdAt = now
+        )
+        return dao.upsertEmailAccount(entity)
+    }
+
+    suspend fun deleteEmailAccount(id: Long) {
+        dao.deleteEmailAccount(id)
+    }
+
+    // --- Settings ---
+
+    fun updateSyncSettings(
+        dailySyncEnabled: Boolean,
+        dailySyncHour: Int,
+        dailySyncMinute: Int,
+        autoCreateReminders: Boolean,
+        remindHour: Int,
+        remindMinute: Int
+    ) {
+        metaStore.update {
+            it.copy(
+                dailySyncEnabled = dailySyncEnabled,
+                dailySyncHour = dailySyncHour.coerceIn(0, 23),
+                dailySyncMinute = dailySyncMinute.coerceIn(0, 59),
+                autoCreateReminders = autoCreateReminders,
+                remindHour = remindHour.coerceIn(0, 23),
+                remindMinute = remindMinute.coerceIn(0, 59)
+            )
+        }
+    }
+
+    // --- Unified SMS + Email Scan, Cross-Source Merge, 3-Layer Reconciliation & Auto-Reminders ---
+
+    suspend fun scanAllSources(
+        monthsBack: Int = 12,
+        includeEmail: Boolean = true,
+        fullEmailRescan: Boolean = false,
+        fromDailyWorker: Boolean = false
+    ): SmsScanSummary {
         val now = System.currentTimeMillis()
         val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
         val sinceMillis = if (monthsBack > 0) {
-            LocalDate.now(zone)
-                .minusMonths(monthsBack.toLong())
+            today.minusMonths(monthsBack.toLong())
                 .atStartOfDay(zone)
                 .toInstant()
                 .toEpochMilli()
@@ -113,63 +202,170 @@ class SmsFinanceRepository @Inject constructor(
             0L
         }
 
-        val rawMessages = scanner.readInboxMessages(sinceMillis)
-        val parsed = withContext(Dispatchers.Default) {
-            SmsFinanceParser.parseBatch(rawMessages, zone)
+        // 1. Read & parse local SMS (if READ_SMS granted)
+        val hasSmsPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+
+        val smsRaw = if (hasSmsPerm) {
+            val rawMessages = scanner.readInboxMessages(sinceMillis)
+            withContext(Dispatchers.Default) {
+                SmsFinanceParser.extractRaw(rawMessages, zone)
+            }
+        } else {
+            com.smartclock.util.SmsBatchParseResult(emptyList(), emptyList(), emptyList(), 0)
         }
 
+        // 2. Read & parse enabled IMAP email accounts (read-only peek)
+        val emailBills = mutableListOf<ParsedFinanceBill>()
+        val emailTxs = mutableListOf<ParsedFinanceTx>()
+        val emailRepayments = mutableListOf<ParsedRepaymentEvent>()
+        val emailErrors = mutableListOf<String>()
+        var totalEmailHeaders = 0
+
+        if (includeEmail) {
+            val accounts = dao.getEnabledEmailAccounts()
+            for (account in accounts) {
+                val password = CryptoUtil.decryptStrict(account.encryptedPassword)
+                if (password.isNullOrBlank()) {
+                    val msg = "授权码解密失败，请重新保存邮箱配置"
+                    dao.updateEmailSyncCursor(account.id, account.lastUid, account.lastUidValidity, now, msg)
+                    emailErrors += "${account.email}: $msg"
+                    continue
+                }
+                val provider = EmailProvider.fromCode(account.provider)
+                val fetchResult = runCatching {
+                    imapClient.fetchCandidateEmails(
+                        email = account.email,
+                        host = account.imapHost,
+                        port = account.imapPort,
+                        password = password,
+                        provider = provider,
+                        sinceMillis = sinceMillis,
+                        lastUid = if (fullEmailRescan) 0L else account.lastUid,
+                        lastUidValidity = if (fullEmailRescan) 0L else account.lastUidValidity
+                    )
+                }
+                fetchResult.onSuccess { fetched ->
+                    totalEmailHeaders += fetched.scannedHeaderCount
+                    val parsedEmail = withContext(Dispatchers.Default) {
+                        EmailFinanceParser.extractBatch(fetched.messages, zone)
+                    }
+                    emailBills += parsedEmail.bills
+                    emailTxs += parsedEmail.transactions
+                    emailRepayments += parsedEmail.repayments
+                    dao.updateEmailSyncCursor(
+                        id = account.id,
+                        lastUid = maxOf(account.lastUid, fetched.maxUid),
+                        lastUidValidity = fetched.uidValidity,
+                        lastSyncAt = now,
+                        status = "成功 · 扫描${fetched.scannedHeaderCount}封 / 解析${fetched.messages.size}封"
+                    )
+                }.onFailure { err ->
+                    val errMsg = err.message?.take(60) ?: "连接失败"
+                    dao.updateEmailSyncCursor(
+                        id = account.id,
+                        lastUid = account.lastUid,
+                        lastUidValidity = account.lastUidValidity,
+                        lastSyncAt = now,
+                        status = "失败：$errMsg"
+                    )
+                    emailErrors += "${account.email}: $errMsg"
+                }
+            }
+        }
+
+        // 3. Preserve previously synced Email transactions on incremental sync so they aren't lost
+        val previousEmailTxs = if (!fullEmailRescan) {
+            dao.getAllTransactions()
+                .filter { it.source == FinanceDataSource.EMAIL.code || it.source == FinanceDataSource.MERGED.code }
+                .map { it.toParsedTx() }
+        } else {
+            emptyList()
+        }
+
+        // 4. Cross-source merge & 3-layer repayment reconciliation
+        val merged = withContext(Dispatchers.Default) {
+            FinanceCrossSourceMerger.mergeAndReconcile(
+                smsBills = smsRaw.bills,
+                smsTransactions = smsRaw.transactions,
+                smsRepayments = smsRaw.repayments,
+                emailBills = emailBills,
+                emailTransactions = (previousEmailTxs + emailTxs),
+                emailRepayments = emailRepayments,
+                zoneId = zone
+            )
+        }
+
+        val blockedInstitutions = dao.getBlockedInstitutions().toHashSet()
         var autoReconciledPaid = 0
         val alarmIdsToDisable = mutableListOf<Long>()
 
         transactionRunner.runInTransaction {
             val existingByKey = dao.getAllBills().associateBy { it.dedupKey }
 
-            val mergedBills = parsed.bills.map { item ->
+            val mergedEntities = merged.bills.map { item ->
                 val existing = existingByKey[item.dedupKey]
                 val wasPaid = existing?.isPaid == 1
                 val nowPaid = wasPaid || item.isPaid
+                val isDismissed = existing?.isDismissed == 1 || item.institution in blockedInstitutions
                 if (!wasPaid && item.isPaid) {
                     autoReconciledPaid++
                     existing?.linkedAlarmId?.let { alarmIdsToDisable += it }
                 }
+                val finalPaidCents = maxOf(existing?.paidCents ?: 0L, item.paidCents)
+                val finalPaidReason = when {
+                    wasPaid && existing?.paidReason != null -> existing.paidReason
+                    item.isPaid -> item.paidReason ?: "自动核销"
+                    else -> existing?.paidReason
+                }
                 SmsBillEntity(
                     id = existing?.id ?: 0L,
                     dedupKey = item.dedupKey,
-                    smsId = item.smsId,
-                    smsDate = item.smsDate,
+                    smsId = item.sourceId,
+                    smsDate = item.sourceDate,
                     category = item.category.code,
                     institution = item.institution,
-                    cardLast4 = item.cardLast4,
+                    cardLast4 = item.cardLast4 ?: existing?.cardLast4,
                     amountCents = item.amountCents,
-                    minPayCents = item.minPayCents,
-                    dueDateEpochDay = item.dueDate?.toEpochDay(),
+                    minPayCents = item.minPayCents ?: existing?.minPayCents,
+                    dueDateEpochDay = item.dueDate?.toEpochDay() ?: existing?.dueDateEpochDay,
                     billMonth = item.billMonth,
                     isPaid = if (nowPaid) 1 else 0,
-                    linkedAlarmId = existing?.linkedAlarmId,
+                    linkedAlarmId = if (isDismissed) null else existing?.linkedAlarmId,
                     rawSnippet = item.rawSnippet,
-                    updatedAt = now
+                    updatedAt = now,
+                    currency = item.currency,
+                    source = mergeSourceCode(existing?.source, item.source.code),
+                    paidCents = finalPaidCents,
+                    paidReason = finalPaidReason,
+                    isDismissed = if (isDismissed) 1 else 0,
+                    itemTitle = item.itemTitle ?: existing?.itemTitle
                 )
             }
 
-            if (mergedBills.isNotEmpty()) {
-                dao.upsertBills(mergedBills)
+            if (mergedEntities.isNotEmpty()) {
+                dao.upsertBills(mergedEntities)
             }
 
-            // Replace transactions snapshot cleanly for current scan window
             dao.deleteAllTransactions()
-            if (parsed.transactions.isNotEmpty()) {
+            if (merged.transactions.isNotEmpty()) {
                 dao.upsertTransactions(
-                    parsed.transactions.map { tx ->
+                    merged.transactions.map { tx ->
                         SmsTransactionEntity(
                             dedupKey = tx.dedupKey,
-                            smsId = tx.smsId,
+                            smsId = tx.sourceId,
                             bankName = tx.bankName,
                             cardLast4 = tx.cardLast4,
                             amountCents = tx.amountCents,
                             txTime = tx.txTime,
                             txMonth = tx.txMonth,
                             txType = tx.txType.code,
-                            summary = tx.summary
+                            summary = tx.summary,
+                            currency = tx.currency,
+                            source = tx.source.code,
+                            merchant = tx.merchant
                         )
                     }
                 )
@@ -181,31 +377,82 @@ class SmsFinanceRepository @Inject constructor(
             alarmIdsToDisable.distinct().forEach { alarmId ->
                 disableLinkedAlarmIfPresent(alarmId)
             }
+        }
+
+        // 5. Auto-create "1 day before due date at 19:00" reminders for new upcoming unpaid bills
+        val currentMeta = metaStore.meta.value
+        var autoCreatedCount = 0
+        if (currentMeta.autoCreateReminders) {
+            val allStoredBills = dao.getAllBills().map { it.toDomain() }
+            val candidatesForAutoReminder = allStoredBills.filter { bill ->
+                !bill.isPaid &&
+                    !bill.isDismissed &&
+                    bill.institution !in blockedInstitutions &&
+                    bill.linkedAlarmId == null &&
+                    isEligibleForAutoReminder(bill, today, zone)
+            }
+            if (candidatesForAutoReminder.isNotEmpty()) {
+                val res = createRemindersForBills(candidatesForAutoReminder)
+                autoCreatedCount = res.createdCount
+            }
+        }
+
+        if (alarmIdsToDisable.isNotEmpty() || autoCreatedCount > 0) {
             scheduleCloudSyncIfLoggedIn()
             WidgetUpdater.updateAll(context)
         }
 
-        metaStore.save(
-            SmsScanMeta(
+        val summaryText = buildString {
+            append("短信${smsRaw.scannedCount}条")
+            if (totalEmailHeaders > 0) append(" · 邮件${totalEmailHeaders}封")
+            if (autoCreatedCount > 0) append(" · 新建提醒${autoCreatedCount}条")
+            if (autoReconciledPaid > 0) append(" · 核销已付${autoReconciledPaid}笔")
+        }
+
+        metaStore.update { prev ->
+            prev.copy(
                 lastScanAt = now,
-                scannedSmsCount = parsed.scannedCount,
-                extractedBillCount = parsed.bills.size,
-                extractedTxCount = parsed.transactions.size,
-                scanWindowMonths = monthsBack
+                scannedSmsCount = smsRaw.scannedCount,
+                scannedEmailCount = if (includeEmail) totalEmailHeaders else prev.scannedEmailCount,
+                extractedBillCount = merged.bills.size,
+                extractedTxCount = merged.transactions.size,
+                scanWindowMonths = monthsBack,
+                lastDailyRunAt = if (fromDailyWorker) now else prev.lastDailyRunAt,
+                lastDailySummary = if (fromDailyWorker) summaryText else prev.lastDailySummary
             )
-        )
+        }
 
         return SmsScanSummary(
-            scannedSmsCount = parsed.scannedCount,
-            billCount = parsed.bills.size,
-            transactionCount = parsed.transactions.size,
-            autoReconciledPaidCount = autoReconciledPaid
+            scannedSmsCount = smsRaw.scannedCount,
+            scannedEmailCount = totalEmailHeaders,
+            billCount = merged.bills.size,
+            transactionCount = merged.transactions.size,
+            autoReconciledPaidCount = autoReconciledPaid,
+            autoCreatedReminderCount = autoCreatedCount,
+            emailErrors = emailErrors
         )
     }
 
     /**
-     * Creates (or re-enables) a "1 day before due date at 09:00" reminder for a single bill.
-     * Note: Never puts raw SMS body into Alarm.note so cloud sync never receives raw SMS text.
+     * Only auto-creates reminders for genuinely upcoming due bills (>= today) or very recent urgent
+     * arrears (<= 7 days old), so scanning 12 months of history never spams reminders for old overdue items.
+     */
+    private fun isEligibleForAutoReminder(
+        bill: SmsBill,
+        today: LocalDate,
+        zone: ZoneId
+    ): Boolean {
+        val due = bill.dueDate
+        if (due != null) {
+            return !due.isBefore(today)
+        }
+        val receivedDate = Instant.ofEpochMilli(bill.smsDate).atZone(zone).toLocalDate()
+        return !receivedDate.isBefore(today.minusDays(7))
+    }
+
+    /**
+     * Creates (or re-enables) a "1 day before due date at 19:00" (or user-configured time) reminder.
+     * Note: Never puts raw SMS/Email body into Alarm.note so cloud sync never receives raw content.
      */
     suspend fun createReminderForBill(bill: SmsBill): Long {
         val now = System.currentTimeMillis()
@@ -223,17 +470,17 @@ class SmsFinanceRepository @Inject constructor(
             }
         }
 
+        val meta = metaStore.meta.value
         val userId = sessionStore.userIdFlow.first()
         val triggerMillis = BillReminderScheduleCalculator.computeReminderTimeMillis(
             dueDate = bill.dueDate,
-            nowMillis = now
+            nowMillis = now,
+            remindHour = meta.remindHour,
+            remindMinute = meta.remindMinute
         )
-        val alarm = buildAlarmForBill(bill, userId, triggerMillis, now)
+        val alarm = buildAlarmForBill(bill, userId, triggerMillis, now, meta.remindHour, meta.remindMinute)
         val savedId = alarmRepository.save(alarm)
-        val saved = alarmRepository.getById(savedId)
-        if (saved != null) {
-            alarmScheduler.schedule(saved)
-        }
+        alarmRepository.getById(savedId)?.let { alarmScheduler.schedule(it) }
         dao.updateLinkedAlarmId(bill.id, savedId, now)
         scheduleCloudSyncIfLoggedIn()
         WidgetUpdater.updateAll(context)
@@ -244,10 +491,11 @@ class SmsFinanceRepository @Inject constructor(
         var created = 0
         var skipped = 0
         val now = System.currentTimeMillis()
+        val meta = metaStore.meta.value
         val userId = sessionStore.userIdFlow.first()
 
         for (bill in bills) {
-            if (bill.isPaid) {
+            if (bill.isPaid || bill.isDismissed) {
                 skipped++
                 continue
             }
@@ -258,9 +506,11 @@ class SmsFinanceRepository @Inject constructor(
             }
             val triggerMillis = BillReminderScheduleCalculator.computeReminderTimeMillis(
                 dueDate = bill.dueDate,
-                nowMillis = now
+                nowMillis = now,
+                remindHour = meta.remindHour,
+                remindMinute = meta.remindMinute
             )
-            val alarm = buildAlarmForBill(bill, userId, triggerMillis, now)
+            val alarm = buildAlarmForBill(bill, userId, triggerMillis, now, meta.remindHour, meta.remindMinute)
             val savedId = alarmRepository.save(alarm)
             alarmRepository.getById(savedId)?.let { alarmScheduler.schedule(it) }
             dao.updateLinkedAlarmId(bill.id, savedId, now)
@@ -276,7 +526,12 @@ class SmsFinanceRepository @Inject constructor(
 
     suspend fun setBillPaid(bill: SmsBill, paid: Boolean) {
         val now = System.currentTimeMillis()
-        dao.markBillPaid(bill.id, if (paid) 1 else 0, now)
+        dao.markBillPaid(
+            billId = bill.id,
+            isPaid = if (paid) 1 else 0,
+            paidReason = if (paid) "手动标记" else null,
+            updatedAt = now
+        )
         if (paid && bill.linkedAlarmId != null) {
             disableLinkedAlarmIfPresent(bill.linkedAlarmId)
             scheduleCloudSyncIfLoggedIn()
@@ -284,14 +539,42 @@ class SmsFinanceRepository @Inject constructor(
         }
     }
 
-    suspend fun isBillActionableUnpaid(bill: SmsBill, today: LocalDate = LocalDate.now()): Boolean {
-        if (bill.isPaid) return false
-        val due = bill.dueDate
-        if (due != null) {
-            return !due.isBefore(today.minusDays(14))
+    /**
+     * Permanently dismisses a single bill/renewal item so future daily scans NEVER resurrect it,
+     * and deletes/cancels its linked alarm if any.
+     */
+    suspend fun dismissBill(bill: SmsBill) {
+        val now = System.currentTimeMillis()
+        bill.linkedAlarmId?.let { alarmId ->
+            deleteLinkedAlarmIfPresent(alarmId)
         }
-        val smsDate = Instant.ofEpochMilli(bill.smsDate).atZone(ZoneId.systemDefault()).toLocalDate()
-        return !smsDate.isBefore(today.minusDays(30))
+        dao.setBillDismissed(bill.id, 1, now)
+        if (bill.linkedAlarmId != null) {
+            scheduleCloudSyncIfLoggedIn()
+            WidgetUpdater.updateAll(context)
+        }
+    }
+
+    suspend fun restoreDismissedBill(bill: SmsBill) {
+        dao.setBillDismissed(bill.id, 0, System.currentTimeMillis())
+    }
+
+    suspend fun blockInstitution(institution: String) {
+        val now = System.currentTimeMillis()
+        val linkedBills = dao.getLinkedBillsByInstitution(institution)
+        linkedBills.forEach { entity ->
+            entity.linkedAlarmId?.let { deleteLinkedAlarmIfPresent(it) }
+        }
+        dao.addBlockedSource(FinanceBlockedSourceEntity(institution = institution, createdAt = now))
+        dao.dismissBillsByInstitution(institution, now)
+        if (linkedBills.isNotEmpty()) {
+            scheduleCloudSyncIfLoggedIn()
+            WidgetUpdater.updateAll(context)
+        }
+    }
+
+    suspend fun unblockInstitution(institution: String) {
+        dao.removeBlockedSource(institution)
     }
 
     private suspend fun disableLinkedAlarmIfPresent(alarmId: Long) {
@@ -302,6 +585,14 @@ class SmsFinanceRepository @Inject constructor(
         }
     }
 
+    private suspend fun deleteLinkedAlarmIfPresent(alarmId: Long) {
+        val existing = alarmRepository.getById(alarmId) ?: return
+        if (existing.status == 0) {
+            alarmScheduler.cancel(alarmId)
+            alarmRepository.delete(alarmId)
+        }
+    }
+
     private suspend fun scheduleCloudSyncIfLoggedIn() {
         val userId = sessionStore.userIdFlow.first()
         if (userId > 0L) {
@@ -309,33 +600,50 @@ class SmsFinanceRepository @Inject constructor(
         }
     }
 
+    private fun mergeSourceCode(existing: String?, incoming: String): String = when {
+        existing == null -> incoming
+        existing == incoming -> existing
+        else -> FinanceDataSource.MERGED.code
+    }
+
     private fun buildAlarmForBill(
         bill: SmsBill,
         userId: Long,
         triggerMillis: Long,
-        now: Long
+        now: Long,
+        remindHour: Int,
+        remindMinute: Int
     ): Alarm {
         val verb = when (bill.category) {
             BillCategory.CREDIT_CARD, BillCategory.LOAN -> "还款"
-            BillCategory.SUBSCRIPTION -> "续费"
+            BillCategory.MEMBERSHIP, BillCategory.DOMAIN_CLOUD -> "续费"
             BillCategory.UTILITY, BillCategory.TELECOM -> "缴费"
         }
-        val cardSuffix = bill.cardLast4?.let { "尾号$it" }.orEmpty()
-        val amountSuffix = if (bill.amountCents > 0L) "（${formatYuanPlain(bill.amountCents)}元）" else ""
-        val title = "$verb：${bill.institution}$cardSuffix$amountSuffix"
+        val detailSuffix = when {
+            !bill.itemTitle.isNullOrBlank() -> "·${bill.itemTitle}"
+            !bill.cardLast4.isNullOrBlank() -> "尾号${bill.cardLast4}"
+            else -> ""
+        }
+        val effectiveAmt = bill.effectiveDueCents
+        val amountSuffix = if (effectiveAmt > 0L) "（${formatMoney(effectiveAmt, bill.currency)}）" else ""
+        val title = "$verb：${bill.institution}$detailSuffix$amountSuffix"
+        val timeText = String.format(java.util.Locale.US, "%02d:%02d", remindHour, remindMinute)
 
         val note = buildString {
             append("分类：").append(bill.category.label)
-            append("\n机构：").append(bill.displayTitle)
+            append("\n机构/服务：").append(bill.displayTitle)
             append("\n账单月份：").append(bill.billMonth)
             append("\n到期日：").append(bill.dueDate?.toString() ?: "请尽快处理")
-            if (bill.amountCents > 0L) {
-                append("\n待付金额：").append(formatYuan(bill.amountCents))
+            if (effectiveAmt > 0L) {
+                append("\n待付金额：").append(formatMoney(effectiveAmt, bill.currency))
+            }
+            if (bill.isPartiallyPaid) {
+                append("\n已还金额：").append(formatMoney(bill.paidCents, bill.currency))
             }
             if (bill.minPayCents != null && bill.minPayCents > 0L) {
-                append("\n最低还款：").append(formatYuan(bill.minPayCents))
+                append("\n最低还款：").append(formatMoney(bill.minPayCents, bill.currency))
             }
-            append("\n来源：本地短信账单识别（提前1天提醒）")
+            append("\n来源：本地${bill.source.label}识别（提前1天 $timeText 提醒）")
         }
 
         return Alarm(
@@ -372,7 +680,13 @@ private fun SmsBillEntity.toDomain(): SmsBill = SmsBill(
     isPaid = isPaid == 1,
     linkedAlarmId = linkedAlarmId,
     rawSnippet = rawSnippet,
-    updatedAt = updatedAt
+    updatedAt = updatedAt,
+    currency = currency,
+    source = FinanceDataSource.fromCode(source),
+    paidCents = paidCents,
+    paidReason = paidReason,
+    isDismissed = isDismissed == 1,
+    itemTitle = itemTitle
 )
 
 private fun SmsTransactionEntity.toDomain(): SmsTransaction = SmsTransaction(
@@ -385,7 +699,39 @@ private fun SmsTransactionEntity.toDomain(): SmsTransaction = SmsTransaction(
     txTime = txTime,
     txMonth = txMonth,
     txType = SmsTxType.entries.firstOrNull { it.code == txType } ?: SmsTxType.SPEND,
-    summary = summary
+    summary = summary,
+    currency = currency,
+    source = FinanceDataSource.fromCode(source),
+    merchant = merchant
+)
+
+private fun SmsTransactionEntity.toParsedTx(): ParsedFinanceTx = ParsedFinanceTx(
+    dedupKey = dedupKey,
+    sourceId = smsId,
+    bankName = bankName,
+    cardLast4 = cardLast4,
+    amountCents = amountCents,
+    txTime = txTime,
+    txMonth = txMonth,
+    txType = SmsTxType.entries.firstOrNull { it.code == txType } ?: SmsTxType.SPEND,
+    currency = currency,
+    source = FinanceDataSource.fromCode(source),
+    summary = summary,
+    merchant = merchant
+)
+
+private fun EmailAccountEntity.toDomain(): EmailAccount = EmailAccount(
+    id = id,
+    email = email,
+    provider = EmailProvider.fromCode(provider),
+    imapHost = imapHost,
+    imapPort = imapPort,
+    enabled = enabled == 1,
+    lastUid = lastUid,
+    lastUidValidity = lastUidValidity,
+    lastSyncAt = lastSyncAt,
+    lastSyncStatus = lastSyncStatus,
+    createdAt = createdAt
 )
 
 private fun MonthlySpendRow.toDomain(): MonthlySpendSummary = MonthlySpendSummary(

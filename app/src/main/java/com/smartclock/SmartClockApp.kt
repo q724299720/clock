@@ -12,6 +12,7 @@ import com.smartclock.data.repository.AlarmLogRepository
 import com.smartclock.data.repository.AlarmOccurrenceRepository
 import com.smartclock.data.repository.AlarmRepository
 import com.smartclock.data.repository.DeletedAlarmRepository
+import com.smartclock.data.sync.FinanceSyncScheduler
 import com.smartclock.data.sync.SyncScheduler
 import com.smartclock.data.sync.SyncStateStore
 import com.smartclock.data.sync.SyncTriggerSource
@@ -31,6 +32,7 @@ class SmartClockApp : Application(), Configuration.Provider {
 
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var syncScheduler: SyncScheduler
+    @Inject lateinit var financeSyncScheduler: FinanceSyncScheduler
     @Inject lateinit var sessionStore: SessionStore
     @Inject lateinit var activeAlarmCoordinator: ActiveAlarmCoordinator
     @Inject lateinit var deletedAlarmRepository: DeletedAlarmRepository
@@ -47,6 +49,7 @@ class SmartClockApp : Application(), Configuration.Provider {
         createNotificationChannels()
         cleanupDeletedAlarms()
         initializeSyncAndRestore()
+        financeSyncScheduler.ensureScheduled()
         wearBridgeGateway.start()
     }
 

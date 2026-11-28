@@ -26,5 +26,11 @@ data class SmsBillEntity(
     val isPaid: Int = 0,
     val linkedAlarmId: Long? = null,
     val rawSnippet: String,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val currency: String = "CNY",
+    val source: String = "SMS",
+    val paidCents: Long = 0L,
+    val paidReason: String? = null,
+    val isDismissed: Int = 0,
+    val itemTitle: String? = null
 )

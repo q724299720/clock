@@ -22,5 +22,8 @@ data class SmsTransactionEntity(
     val txTime: Long,
     val txMonth: String,
     val txType: String,
-    val summary: String
+    val summary: String,
+    val currency: String = "CNY",
+    val source: String = "SMS",
+    val merchant: String? = null
 )
