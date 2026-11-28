@@ -3,28 +3,34 @@
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#1F2937"
+    android:background="@drawable/bg_widget_card"
     android:padding="16dp">
 
     <TextView
         android:id="@+id/widget_label"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
+        android:layout_alignParentStart="true"
+        android:layout_toStartOf="@id/widget_toggle"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:paddingEnd="8dp"
         android:text="@string/widget_next_reminder_name"
-        android:textColor="#B8C5D6"
-        android:textSize="12sp" />
+        android:textColor="#9BB0CC"
+        android:textSize="12sp"
+        android:textStyle="bold" />
 
     <TextView
         android:id="@+id/widget_toggle"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_alignParentEnd="true"
-        android:background="#335CFF"
+        android:background="@drawable/bg_widget_pill"
         android:paddingLeft="12dp"
-        android:paddingTop="6dp"
+        android:paddingTop="5dp"
         android:paddingRight="12dp"
-        android:paddingBottom="6dp"
-        android:text="Disable"
+        android:paddingBottom="5dp"
+        android:text="@string/widget_action_disable"
         android:textColor="#FFFFFF"
         android:textSize="12sp"
         android:textStyle="bold" />
@@ -34,10 +40,10 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_below="@id/widget_label"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="10dp"
         android:text="@string/widget_no_reminder_time"
         android:textColor="#FFFFFF"
-        android:textSize="28sp"
+        android:textSize="30sp"
         android:textStyle="bold" />
 
     <TextView
@@ -49,6 +55,6 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:text="@string/widget_no_reminder_title"
-        android:textColor="#D7E0EB"
+        android:textColor="#DCE6F5"
         android:textSize="14sp" />
 </RelativeLayout>

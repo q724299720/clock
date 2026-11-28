@@ -72,9 +72,9 @@ class ReminderInboxProjectionTest {
         )
 
         val rows = projection.sections.flatMap { it.items }
-        assertTrue(rows[0].subtitle.contains("11月28日"))
+        assertTrue(rows[0].subtitle.contains("11-28"))
         assertTrue(rows[0].subtitle.contains("明天"))
-        assertTrue(rows[1].subtitle.contains("12月2日"))
+        assertTrue(rows[1].subtitle.contains("12-02"))
         assertTrue(rows[1].subtitle.contains("5天后"))
     }
 

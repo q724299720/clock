@@ -70,6 +70,11 @@ fun SmartClockNav(
                     } else {
                         nav.popBackStack()
                     }
+                },
+                onBack = if (nav.previousBackStackEntry != null) {
+                    { nav.popBackStack() }
+                } else {
+                    null
                 }
             )
         }

@@ -43,6 +43,13 @@ class NextReminderWidgetProvider : AppWidgetProvider() {
 
         private fun buildRemoteViews(context: Context, state: NextReminderWidgetState): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_next_reminder)
+            val baseLabel = context.getString(R.string.widget_next_reminder_name)
+            val labelText = if (state.countdownText.isNotBlank()) {
+                "$baseLabel · ${state.countdownText}"
+            } else {
+                baseLabel
+            }
+            views.setTextViewText(R.id.widget_label, labelText)
             views.setTextViewText(R.id.widget_time, state.timeText)
             views.setTextViewText(R.id.widget_title, state.titleText)
             views.setTextViewText(

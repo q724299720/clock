@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -74,6 +75,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartclock.domain.model.Alarm
 import com.smartclock.domain.model.AlarmType
+import com.smartclock.domain.model.AlertPolicy
 import com.smartclock.domain.model.CalendarType
 import com.smartclock.domain.model.CountdownRuntime
 import com.smartclock.domain.model.CountdownStatus
@@ -82,6 +84,7 @@ import com.smartclock.ui.alarm.AlarmUiEvent
 import com.smartclock.ui.alarm.AlarmViewModel
 import com.smartclock.ui.component.SwipeRevealDeleteContainer
 import com.smartclock.ui.theme.TimeDisplayStyle
+import com.smartclock.util.AdvanceNotifyHelper
 import com.smartclock.util.ReminderScheduleResolver
 import java.time.Instant
 import java.time.LocalDate
@@ -117,6 +120,8 @@ internal data class ReminderRowUi(
     val typeLabel: String,
     val supportsNextActions: Boolean,
     val isPast: Boolean,
+    val isQuietReminder: Boolean,
+    val hasAdvanceNotify: Boolean,
     val isCountdown: Boolean,
     val isRunningCountdown: Boolean
 )
@@ -132,7 +137,7 @@ internal data class ReminderSection(
 private val sectionDateFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.getDefault())
 private val sameYearDateFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("M月d日", Locale.CHINA)
+    DateTimeFormatter.ofPattern("MM-dd", Locale.getDefault())
 private val monthDayFormatter: DateTimeFormatter =
     DateTimeFormatter.ofPattern("MM-dd", Locale.getDefault())
 private val timeFormatter: DateTimeFormatter =
@@ -873,21 +878,54 @@ private fun ReminderCardCompact(
                         .widthIn(min = 0.dp),
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text(
-                        text = row.displayTitle,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 15.5.sp,
-                            lineHeight = 20.sp
-                        ),
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (alarm.enabled) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = row.displayTitle,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.5.sp,
+                                lineHeight = 20.sp
+                            ),
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (alarm.enabled) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (row.isQuietReminder && !row.isPast) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsNone,
+                                contentDescription = "轻提醒",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        if (row.hasAdvanceNotify && !row.isPast) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "提前",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        lineHeight = 10.sp
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
 
                     Row(
                         modifier = Modifier
@@ -1163,6 +1201,9 @@ private fun buildReminderRowUi(
         typeLabel = alarmTypeLabel(alarm),
         supportsNextActions = alarm.type != AlarmType.ONCE && !isCountdown,
         isPast = isPastAlarm(alarm, runtime, now),
+        isQuietReminder = alarm.alertPolicy == AlertPolicy.QUIET_REMINDER,
+        hasAdvanceNotify = AdvanceNotifyHelper.supportsAdvanceNotify(alarm.type) &&
+            AdvanceNotifyHelper.parseDays(alarm.advanceNotifyDays).isNotEmpty(),
         isCountdown = isCountdown,
         isRunningCountdown = isRunningCountdown
     )
@@ -1302,7 +1343,7 @@ private fun reminderSubtitle(
                 CalendarType.LUNAR -> "农历"
                 CalendarType.SOLAR -> "公历"
             }
-            "$prefix ${formatMonthDay(alarm.triggerTime, zone)}"
+            "$prefix${formatMonthDay(alarm.triggerTime, zone)}"
         }
     }
     val relative = relativeHint(alarm, runtime, referenceTime, now, zone)
@@ -1383,8 +1424,8 @@ private fun monthDaysTextFixed(bits: Int, intervalMonths: Int): String {
         }
     }
     if (days.isEmpty()) return ""
-    val prefix = if (intervalMonths > 1) "每 $intervalMonths 个月" else "每月"
-    return "$prefix $days 日"
+    val prefix = if (intervalMonths > 1) "每${intervalMonths}月" else "每月"
+    return "${prefix}${days}日"
 }
 
 private fun formatHm(epoch: Long?, zone: ZoneId): String =

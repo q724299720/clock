@@ -51,6 +51,12 @@ class TodayReminderWidgetProvider : AppWidgetProvider() {
                 R.id.widget_today_line4
             )
 
+            val headerText = if (lines.isEmpty()) {
+                context.getString(R.string.widget_today_reminders_name)
+            } else {
+                "${context.getString(R.string.widget_today_reminders_name)} · ${lines.size} 条"
+            }
+            views.setTextViewText(R.id.widget_today_label, headerText)
             views.setOnClickPendingIntent(R.id.widget_today_label, pendingIntent)
             lineIds.forEach { id -> views.setOnClickPendingIntent(id, pendingIntent) }
 

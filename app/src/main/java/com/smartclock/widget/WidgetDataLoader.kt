@@ -16,6 +16,7 @@ import dagger.hilt.components.SingletonComponent
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -24,6 +25,7 @@ data class NextReminderWidgetState(
     val alarmId: Long? = null,
     val timeText: String,
     val titleText: String,
+    val countdownText: String = "",
     val enabled: Boolean = false
 )
 
@@ -93,10 +95,12 @@ object WidgetDataLoader {
     fun loadRenderState(context: Context, limit: Int = 4): WidgetRenderState = runBlocking {
         val scheduled = loadAllScheduled(context)
         val next = scheduled.minByOrNull { it.triggerAt }
+        val now = System.currentTimeMillis()
         val nextState = if (next == null) {
             NextReminderWidgetState(
                 timeText = context.getString(R.string.widget_no_reminder_time),
                 titleText = context.getString(R.string.widget_no_reminder_title),
+                countdownText = "",
                 enabled = false
             )
         } else {
@@ -104,6 +108,7 @@ object WidgetDataLoader {
                 alarmId = next.alarmId,
                 timeText = TimeFormat.hhmm(next.triggerAt),
                 titleText = next.title,
+                countdownText = formatWidgetCountdown(next.triggerAt, now),
                 enabled = next.enabled
             )
         }
@@ -157,6 +162,23 @@ object WidgetDataLoader {
                 }
             }
             .toList()
+    }
+
+    private fun formatWidgetCountdown(triggerAt: Long, now: Long): String {
+        val diffMs = triggerAt - now
+        if (diffMs <= 0L) return "即将提醒"
+        val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val targetDate = Instant.ofEpochMilli(triggerAt).atZone(zone).toLocalDate()
+        val days = ChronoUnit.DAYS.between(today, targetDate)
+        return when {
+            diffMs < 60_000L -> "1分钟内"
+            diffMs < 3_600_000L -> "${(diffMs + 59_999L) / 60_000L}分钟后"
+            days == 0L -> "${diffMs / 3_600_000L}小时后"
+            days == 1L -> "明天"
+            days == 2L -> "后天"
+            else -> "${days}天后"
+        }
     }
 }
 
