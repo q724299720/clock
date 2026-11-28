@@ -19,7 +19,8 @@ data class SmsScanMeta(
     val remindHour: Int = 19,
     val remindMinute: Int = 0,
     val lastDailyRunAt: Long = 0L,
-    val lastDailySummary: String? = null
+    val lastDailySummary: String? = null,
+    val monthlyBudgetCents: Long = 0L
 )
 
 class SmsFinanceMetaStore(context: Context) {
@@ -49,6 +50,7 @@ class SmsFinanceMetaStore(context: Context) {
             .putInt(KEY_REMIND_MINUTE, meta.remindMinute)
             .putLong(KEY_LAST_DAILY_RUN_AT, meta.lastDailyRunAt)
             .putString(KEY_LAST_DAILY_SUMMARY, meta.lastDailySummary)
+            .putLong(KEY_MONTHLY_BUDGET_CENTS, meta.monthlyBudgetCents)
             .apply()
         _meta.value = meta
     }
@@ -67,7 +69,8 @@ class SmsFinanceMetaStore(context: Context) {
         remindHour = prefs.getInt(KEY_REMIND_HOUR, 19),
         remindMinute = prefs.getInt(KEY_REMIND_MINUTE, 0),
         lastDailyRunAt = prefs.getLong(KEY_LAST_DAILY_RUN_AT, 0L),
-        lastDailySummary = prefs.getString(KEY_LAST_DAILY_SUMMARY, null)
+        lastDailySummary = prefs.getString(KEY_LAST_DAILY_SUMMARY, null),
+        monthlyBudgetCents = prefs.getLong(KEY_MONTHLY_BUDGET_CENTS, 0L)
     )
 
     companion object {
@@ -85,5 +88,6 @@ class SmsFinanceMetaStore(context: Context) {
         private const val KEY_REMIND_MINUTE = "remind_minute"
         private const val KEY_LAST_DAILY_RUN_AT = "last_daily_run_at"
         private const val KEY_LAST_DAILY_SUMMARY = "last_daily_summary"
+        private const val KEY_MONTHLY_BUDGET_CENTS = "monthly_budget_cents"
     }
 }

@@ -16,10 +16,18 @@ import com.smartclock.domain.model.SmsBill
 import com.smartclock.domain.model.SmsTransaction
 import com.smartclock.domain.model.SmsTxType
 import com.smartclock.domain.model.approximateCnyCents
+import com.smartclock.util.AllInSpendBreakdown
+import com.smartclock.util.BudgetPaceStatus
 import com.smartclock.util.CardCycleSortMode
+import com.smartclock.util.CashflowForecastInsight
+import com.smartclock.util.CoverageDiagnosis
 import com.smartclock.util.CreditCardCycleAdvice
 import com.smartclock.util.CreditCardCycleCalculator
 import com.smartclock.util.CreditCardProfile
+import com.smartclock.util.FinanceAnalyticsEngine
+import com.smartclock.util.FinanceSearchResult
+import com.smartclock.util.SpendDistributionInsight
+import com.smartclock.util.SpendSceneRow
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -117,7 +125,13 @@ data class SmsFinanceUiState(
     val subscriptionOverview: SubscriptionCostOverview = SubscriptionCostOverview(),
     val cardCycleAdvices: List<CreditCardCycleAdvice> = emptyList(),
     val hiddenCardProfiles: List<CreditCardProfile> = emptyList(),
-    val cardCycleSortMode: CardCycleSortMode = CardCycleSortMode.SHORTEST_SINCE_STATEMENT
+    val cardCycleSortMode: CardCycleSortMode = CardCycleSortMode.SHORTEST_SINCE_STATEMENT,
+    val cashflowForecast: CashflowForecastInsight = CashflowForecastInsight(),
+    val allInBreakdown: AllInSpendBreakdown = AllInSpendBreakdown(),
+    val spendDistribution: SpendDistributionInsight = SpendDistributionInsight(),
+    val coverageDiagnosis: CoverageDiagnosis = CoverageDiagnosis(),
+    val budgetPace: BudgetPaceStatus = BudgetPaceStatus(),
+    val sceneBreakdown: List<SpendSceneRow> = emptyList()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -135,6 +149,8 @@ class SmsFinanceViewModel @Inject constructor(
     private val _selectedMonth = MutableStateFlow<String?>(YearMonth.now().toString())
     private val _monthUserPicked = MutableStateFlow(false)
     private val _cardCycleSortMode = MutableStateFlow(CardCycleSortMode.SHORTEST_SINCE_STATEMENT)
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
     private val _emailTestState = MutableStateFlow(EmailTestState())
     val emailTestState: StateFlow<EmailTestState> = _emailTestState.asStateFlow()
 
@@ -281,12 +297,33 @@ class SmsFinanceViewModel @Inject constructor(
         CardCycleSnapshot(advices, hidden, sortMode)
     }
 
+    private val deepAnalyticsInputFlow = combine(
+        financeRepo.observeAllBills(),
+        financeRepo.observeAllTransactions(SmsTxType.SPEND),
+        financeRepo.observeAllTransactions(SmsTxType.BILL_SUMMARY)
+    ) { allBills, allSpendTxs, allBillSummaryTxs ->
+        DeepAnalyticsInputs(allBills, allSpendTxs, allBillSummaryTxs)
+    }
+
+    val searchResult: StateFlow<FinanceSearchResult> = combine(
+        _searchQuery,
+        deepAnalyticsInputFlow
+    ) { query, inputs ->
+        FinanceAnalyticsEngine.searchFinanceRecords(
+            query = query,
+            allTransactions = inputs.allSpendTxs,
+            allBills = inputs.allBills
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FinanceSearchResult())
+
     val uiState: StateFlow<SmsFinanceUiState> = combine(
         metaAndConfigFlow,
         billsSnapshotFlow,
         analyticsFlow,
-        cardCycleFlow
-    ) { cfg, bills, analytics, cycles ->
+        cardCycleFlow,
+        deepAnalyticsInputFlow
+    ) { cfg, bills, analytics, cycles, deep ->
+        val today = LocalDate.now()
         val recent12 = analytics.monthly.take(12)
         val months = analytics.monthly.map { it.txMonth }
         val totalCents = analytics.banks.sumOf { it.totalCents }
@@ -311,6 +348,40 @@ class SmsFinanceViewModel @Inject constructor(
             totalTxCount12m = total12mTx,
             avgPerTxCents = if (total12mTx > 0) total12mCents / total12mTx else 0L
         )
+        val cashflow = FinanceAnalyticsEngine.computeCashflowAndUnbilled(
+            bills = deep.allBills,
+            spendTxs = deep.allSpendTxs,
+            cardAdvices = cycles.advices,
+            today = today
+        )
+        val allIn = FinanceAnalyticsEngine.computeAllInBreakdown(
+            bills = deep.allBills,
+            selectedMonth = analytics.effectiveMonth,
+            today = today
+        )
+        val distribution = FinanceAnalyticsEngine.computeSpendDistribution(analytics.txs)
+        val coverage = FinanceAnalyticsEngine.computeCoverageDiagnosis(
+            allSpendTxs = deep.allSpendTxs,
+            allBillSummaryTxs = deep.allBillSummaryTxs,
+            selectedMonth = analytics.effectiveMonth
+        )
+        val budgetReferenceSpent = if (analytics.mode == SmsTxType.SPEND && coverage.hasGap) {
+            coverage.smartMergedTotalCents
+        } else {
+            totalCents
+        }
+        val budgetPace = FinanceAnalyticsEngine.computeBudgetPace(
+            budgetCents = cfg.meta.monthlyBudgetCents,
+            spentCents = budgetReferenceSpent,
+            selectedMonth = analytics.effectiveMonth,
+            today = today
+        )
+        val scenes = if (analytics.mode == SmsTxType.SPEND) {
+            FinanceAnalyticsEngine.computeSceneBreakdown(analytics.txs)
+        } else {
+            emptyList()
+        }
+
         SmsFinanceUiState(
             isScanning = cfg.isScanning,
             scanMeta = cfg.meta,
@@ -334,7 +405,13 @@ class SmsFinanceViewModel @Inject constructor(
             subscriptionOverview = bills.subscriptionOverview,
             cardCycleAdvices = cycles.advices,
             hiddenCardProfiles = cycles.hiddenProfiles,
-            cardCycleSortMode = cycles.sortMode
+            cardCycleSortMode = cycles.sortMode,
+            cashflowForecast = cashflow,
+            allInBreakdown = allIn,
+            spendDistribution = distribution,
+            coverageDiagnosis = coverage,
+            budgetPace = budgetPace,
+            sceneBreakdown = scenes
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SmsFinanceUiState())
 
@@ -370,6 +447,22 @@ class SmsFinanceViewModel @Inject constructor(
 
     fun selectCardCycleSortMode(mode: CardCycleSortMode) {
         _cardCycleSortMode.value = mode
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setMonthlyBudgetCents(budgetCents: Long) {
+        financeRepo.updateMonthlyBudgetCents(budgetCents)
+        viewModelScope.launch {
+            val msg = if (budgetCents <= 0L) {
+                "已关闭月度预算参考线"
+            } else {
+                "已设置月度预算 ¥${budgetCents / 100}"
+            }
+            _events.emit(FinanceUiEvent.Toast(msg))
+        }
     }
 
     fun saveCreditCardProfile(
@@ -697,5 +790,11 @@ class SmsFinanceViewModel @Inject constructor(
         val advices: List<CreditCardCycleAdvice>,
         val hiddenProfiles: List<CreditCardProfile>,
         val sortMode: CardCycleSortMode
+    )
+
+    private data class DeepAnalyticsInputs(
+        val allBills: List<SmsBill>,
+        val allSpendTxs: List<SmsTransaction>,
+        val allBillSummaryTxs: List<SmsTransaction>
     )
 }

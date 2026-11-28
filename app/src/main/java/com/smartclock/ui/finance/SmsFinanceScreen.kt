@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -128,6 +129,8 @@ fun SmsFinanceScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by vm.uiState.collectAsStateWithLifecycle()
     val emailTestState by vm.emailTestState.collectAsStateWithLifecycle()
+    val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
+    val searchResult by vm.searchResult.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var activeTab by rememberSaveable { mutableStateOf(FinanceTab.BILLS) }
@@ -141,6 +144,8 @@ fun SmsFinanceScreen(
     var showCardCycleSheet by rememberSaveable { mutableStateOf(false) }
     var editingCardProfile by remember { mutableStateOf<CreditCardProfile?>(null) }
     var showAddCardDialog by rememberSaveable { mutableStateOf(false) }
+    var showSearchSheet by rememberSaveable { mutableStateOf(false) }
+    var showBudgetDialog by rememberSaveable { mutableStateOf(false) }
 
     var hasSmsPermission by remember {
         mutableStateOf(
@@ -223,6 +228,14 @@ fun SmsFinanceScreen(
                     }
                 },
                 actions = {
+                    if (canShowContent) {
+                        IconButton(onClick = { showSearchSheet = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "搜索账单与消费流水"
+                            )
+                        }
+                    }
                     IconButton(onClick = { showSettingsSheet = true }) {
                         Icon(
                             imageVector = Icons.Default.Email,
@@ -380,7 +393,12 @@ fun SmsFinanceScreen(
                             expandedBank = null
                             vm.selectMonth(month)
                         },
-                        onOpenSubDetail = { bill -> detailBillId = bill.id }
+                        onOpenSubDetail = { bill -> detailBillId = bill.id },
+                        onOpenSearch = { preset ->
+                            if (preset != null) vm.setSearchQuery(preset)
+                            showSearchSheet = true
+                        },
+                        onEditBudget = { showBudgetDialog = true }
                     )
                 }
             }
@@ -442,6 +460,24 @@ fun SmsFinanceScreen(
             } else {
                 null
             }
+        )
+    }
+
+    if (showSearchSheet) {
+        FinanceSearchSheet(
+            query = searchQuery,
+            result = searchResult,
+            onQueryChange = vm::setSearchQuery,
+            onClickBill = { bill -> detailBillId = bill.id },
+            onDismiss = { showSearchSheet = false }
+        )
+    }
+
+    if (showBudgetDialog) {
+        MonthlyBudgetDialog(
+            currentBudgetCents = state.scanMeta.monthlyBudgetCents,
+            onDismiss = { showBudgetDialog = false },
+            onSave = vm::setMonthlyBudgetCents
         )
     }
 
@@ -1277,7 +1313,9 @@ private fun AnalyticsTabContent(
     onSelectMode: (SmsTxType) -> Unit,
     onStepMonth: (Int) -> Unit,
     onSelectMonth: (String?) -> Unit,
-    onOpenSubDetail: (SmsBill) -> Unit
+    onOpenSubDetail: (SmsBill) -> Unit,
+    onOpenSearch: (String?) -> Unit,
+    onEditBudget: () -> Unit
 ) {
     val maxBankCents = remember(state.bankSummaries) {
         state.bankSummaries.maxOfOrNull { it.totalCents }?.coerceAtLeast(1L) ?: 1L
@@ -1297,6 +1335,11 @@ private fun AnalyticsTabContent(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // #7b: Global Search & Aggregation Trigger
+        item(key = "analytics_search_bar") {
+            FinanceSearchEntryBar(onClick = { onOpenSearch(null) })
+        }
+
         item(key = "analytics_mode") {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -1377,12 +1420,81 @@ private fun AnalyticsTabContent(
             )
         }
 
-        // #7: 12-Month Annual Spending Overview Card
+        // #6: Monthly Budget Pace Card
+        if (state.selectedMonth != null || state.scanMeta.monthlyBudgetCents > 0L) {
+            item(key = "budget_pace_card") {
+                BudgetPaceCard(
+                    pace = state.budgetPace,
+                    selectedMonth = state.selectedMonth,
+                    onEditBudget = onEditBudget
+                )
+            }
+        }
+
+        // #4: Itemized Spend vs Monthly Statement Coverage Diagnosis
+        if (state.analyticsMode == SmsTxType.SPEND && state.coverageDiagnosis.hasGap) {
+            item(key = "coverage_diagnosis_card") {
+                CoverageDiagnosisCard(
+                    diagnosis = state.coverageDiagnosis,
+                    onSwitchToBillSummary = { onSelectMode(SmsTxType.BILL_SUMMARY) }
+                )
+            }
+        }
+
+        // #1: Future 30-Day Cashflow Forecast + Unbilled Spend Estimate
+        if (state.cashflowForecast.buckets.isNotEmpty() || state.cashflowForecast.unbilledCards.isNotEmpty()) {
+            item(key = "cashflow_unbilled_card") {
+                CashflowAndUnbilledCard(
+                    forecast = state.cashflowForecast,
+                    onClickBill = onOpenSubDetail
+                )
+            }
+        }
+
+        // #2: All-In Bill Category Breakdown (Flexible vs Fixed)
+        if (state.allInBreakdown.rows.isNotEmpty()) {
+            item(key = "all_in_breakdown_card") {
+                AllInSpendBreakdownCard(breakdown = state.allInBreakdown)
+            }
+        }
+
+        // #5: Interactive 12-Month Canvas Bar Chart
+        if (state.monthlyTotals.isNotEmpty()) {
+            item(key = "interactive_bar_chart") {
+                InteractiveMonthlyBarChartCard(
+                    monthlyTotals = state.monthlyTotals,
+                    mode = state.analyticsMode,
+                    selectedMonth = state.selectedMonth,
+                    monthlyAvgCents = state.annualInsight.monthlyAvgCents,
+                    monthlyBudgetCents = state.scanMeta.monthlyBudgetCents,
+                    onSelectMonth = { onSelectMonth(it) }
+                )
+            }
+        }
+
+        // 12-Month Annual Spending Overview Card
         if (state.annualInsight.activeMonthCount > 0) {
             item(key = "annual_insight_card") {
                 AnnualInsightCard(
                     insight = state.annualInsight,
                     mode = state.analyticsMode
+                )
+            }
+        }
+
+        // #3: Top 5 Large Transactions + Amount Bucket Distribution
+        if (state.spendDistribution.topTransactions.isNotEmpty()) {
+            item(key = "spend_distribution_card") {
+                SpendDistributionCard(distribution = state.spendDistribution)
+            }
+        }
+
+        // #7a: Offline Scene Classification Breakdown
+        if (state.sceneBreakdown.isNotEmpty()) {
+            item(key = "spend_scene_card") {
+                SpendSceneBreakdownCard(
+                    scenes = state.sceneBreakdown,
+                    onClickScene = { sceneLabel -> onOpenSearch(sceneLabel) }
                 )
             }
         }

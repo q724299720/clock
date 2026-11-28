@@ -325,6 +325,12 @@ class SmsFinanceRepository @Inject constructor(
         }
     }
 
+    fun updateMonthlyBudgetCents(budgetCents: Long) {
+        metaStore.update {
+            it.copy(monthlyBudgetCents = budgetCents.coerceAtLeast(0L))
+        }
+    }
+
     // --- Unified SMS + Email Scan, Cross-Source Merge, 3-Layer Reconciliation & Auto-Reminders ---
 
     suspend fun scanAllSources(
