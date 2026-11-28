@@ -180,7 +180,8 @@ fun HomeScreen(
                 selectedDate = selectedCalendarDate,
                 onSelectDate = { selectedCalendarEpochDay = it.toEpochDay() },
                 modifier = Modifier.padding(padding),
-                onEdit = onEditReminder
+                onEdit = onEditReminder,
+                onOpenSmsFinance = onOpenSmsFinance
             )
 
             HomeSection.TEMPLATES -> TemplateScreen(

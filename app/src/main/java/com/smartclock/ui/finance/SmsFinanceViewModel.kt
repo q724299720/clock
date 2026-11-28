@@ -15,6 +15,7 @@ import com.smartclock.domain.model.MonthlySpendSummary
 import com.smartclock.domain.model.SmsBill
 import com.smartclock.domain.model.SmsTransaction
 import com.smartclock.domain.model.SmsTxType
+import com.smartclock.domain.model.approximateCnyCents
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -58,6 +59,37 @@ data class EmailTestState(
     val isSuccess: Boolean = false
 )
 
+data class BankFeeProgressUi(
+    val bankName: String,
+    val year: Int,
+    val swipesThisYear: Int,
+    val targetSwipes: Int
+) {
+    val isWaived: Boolean get() = targetSwipes > 0 && swipesThisYear >= targetSwipes
+    val remainingSwipes: Int get() = (targetSwipes - swipesThisYear).coerceAtLeast(0)
+}
+
+data class AnnualSpendInsight(
+    val total12mCents: Long = 0L,
+    val monthlyAvgCents: Long = 0L,
+    val activeMonthCount: Int = 0,
+    val peakMonth: String? = null,
+    val peakMonthCents: Long = 0L,
+    val totalTxCount12m: Int = 0,
+    val avgPerTxCents: Long = 0L
+)
+
+data class SubscriptionItemUi(
+    val bill: SmsBill,
+    val approxAnnualCnyCents: Long
+)
+
+data class SubscriptionCostOverview(
+    val items: List<SubscriptionItemUi> = emptyList(),
+    val approxAnnualTotalCnyCents: Long = 0L,
+    val approxMonthlyTotalCnyCents: Long = 0L
+)
+
 data class SmsFinanceUiState(
     val isScanning: Boolean = false,
     val scanMeta: SmsScanMeta = SmsScanMeta(),
@@ -75,7 +107,10 @@ data class SmsFinanceUiState(
     val periodTransactions: List<SmsTransaction> = emptyList(),
     val periodTotalCents: Long = 0L,
     val periodTxCount: Int = 0,
-    val previousMonthTotalCents: Long? = null
+    val previousMonthTotalCents: Long? = null,
+    val annualInsight: AnnualSpendInsight = AnnualSpendInsight(),
+    val bankFeeProgressMap: Map<String, BankFeeProgressUi> = emptyMap(),
+    val subscriptionOverview: SubscriptionCostOverview = SubscriptionCostOverview()
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -97,6 +132,8 @@ class SmsFinanceViewModel @Inject constructor(
 
     private val _events = MutableSharedFlow<FinanceUiEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<FinanceUiEvent> = _events.asSharedFlow()
+
+    private val currentYear: Int = LocalDate.now().year
 
     private val activeAlarmIdsFlow: StateFlow<Set<Long>> =
         sessionStore.userIdFlow
@@ -177,16 +214,35 @@ class SmsFinanceViewModel @Inject constructor(
                 compareByDescending<BillRowUi> { it.bill.dueDate?.toEpochDay() ?: 0L }
                     .thenByDescending { it.bill.smsDate }
             )
-        BillsSnapshot(actionableList, historyList, dismissedList, selectedCat)
+
+        val subOverview = buildSubscriptionOverview(bills)
+        BillsSnapshot(actionableList, historyList, dismissedList, selectedCat, subOverview)
+    }
+
+    private val feeProgressFlow = combine(
+        financeRepo.observeCurrentYearBankSwipes(currentYear),
+        financeRepo.observeBankFeeTargets()
+    ) { yearSwipes, targets ->
+        val swipesByBank = yearSwipes.associate { it.bankName to it.txCount }
+        val allBanks = (swipesByBank.keys + targets.keys).distinct()
+        allBanks.associateWith { bank ->
+            BankFeeProgressUi(
+                bankName = bank,
+                year = currentYear,
+                swipesThisYear = swipesByBank[bank] ?: 0,
+                targetSwipes = targets[bank] ?: 0
+            )
+        }
     }
 
     private val metaAndConfigFlow = combine(
         _isScanning,
         financeRepo.scanMeta,
         financeRepo.observeEmailAccounts(),
-        financeRepo.observeBlockedSources()
-    ) { scanning, meta, accounts, blocked ->
-        ConfigSnapshot(scanning, meta, accounts, blocked)
+        financeRepo.observeBlockedSources(),
+        feeProgressFlow
+    ) { scanning, meta, accounts, blocked, feeMap ->
+        ConfigSnapshot(scanning, meta, accounts, blocked, feeMap)
     }
 
     private val analyticsFlow = combine(
@@ -204,6 +260,7 @@ class SmsFinanceViewModel @Inject constructor(
         billsSnapshotFlow,
         analyticsFlow
     ) { cfg, bills, analytics ->
+        val recent12 = analytics.monthly.take(12)
         val months = analytics.monthly.map { it.txMonth }
         val totalCents = analytics.banks.sumOf { it.totalCents }
         val totalCount = analytics.banks.sumOf { it.txCount }
@@ -215,6 +272,18 @@ class SmsFinanceViewModel @Inject constructor(
                 null
             }
         }
+        val total12mCents = recent12.sumOf { it.totalCents }
+        val total12mTx = recent12.sumOf { it.txCount }
+        val peak = recent12.maxByOrNull { it.totalCents }
+        val annualInsight = AnnualSpendInsight(
+            total12mCents = total12mCents,
+            monthlyAvgCents = if (recent12.isNotEmpty()) total12mCents / recent12.size else 0L,
+            activeMonthCount = recent12.size,
+            peakMonth = peak?.txMonth,
+            peakMonthCents = peak?.totalCents ?: 0L,
+            totalTxCount12m = total12mTx,
+            avgPerTxCents = if (total12mTx > 0) total12mCents / total12mTx else 0L
+        )
         SmsFinanceUiState(
             isScanning = cfg.isScanning,
             scanMeta = cfg.meta,
@@ -227,12 +296,15 @@ class SmsFinanceViewModel @Inject constructor(
             analyticsMode = analytics.mode,
             selectedMonth = analytics.effectiveMonth,
             availableMonths = months,
-            monthlyTotals = analytics.monthly.take(12),
+            monthlyTotals = recent12,
             bankSummaries = analytics.banks,
             periodTransactions = analytics.txs,
             periodTotalCents = totalCents,
             periodTxCount = totalCount,
-            previousMonthTotalCents = prevMonthTotal
+            previousMonthTotalCents = prevMonthTotal,
+            annualInsight = annualInsight,
+            bankFeeProgressMap = cfg.feeMap,
+            subscriptionOverview = bills.subscriptionOverview
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SmsFinanceUiState())
 
@@ -291,6 +363,18 @@ class SmsFinanceViewModel @Inject constructor(
         }
         val nextIdx = (idx + deltaOlder).coerceIn(0, months.lastIndex)
         selectMonth(months[nextIdx])
+    }
+
+    fun setBankFeeTarget(bankName: String, targetSwipes: Int) {
+        viewModelScope.launch {
+            financeRepo.setBankFeeTarget(bankName, targetSwipes)
+            val msg = if (targetSwipes <= 0) {
+                "已取消 $bankName 免年费追踪"
+            } else {
+                "已设置 $bankName 年度免年费目标：$targetSwipes 笔"
+            }
+            _events.emit(FinanceUiEvent.Toast(msg))
+        }
     }
 
     fun createReminderForBill(bill: SmsBill) {
@@ -479,6 +563,37 @@ class SmsFinanceViewModel @Inject constructor(
         }
     }
 
+    private fun buildSubscriptionOverview(allBills: List<SmsBill>): SubscriptionCostOverview {
+        val subBills = allBills
+            .filter {
+                !it.isDismissed &&
+                    (it.category == BillCategory.MEMBERSHIP || it.category == BillCategory.DOMAIN_CLOUD)
+            }
+            .sortedByDescending { it.smsDate }
+            .distinctBy { "${it.institution}|${it.itemTitle.orEmpty()}" }
+
+        val items = subBills.map { bill ->
+            val approxCny = approximateCnyCents(bill.amountCents, bill.currency)
+            // Monthly memberships typically renew monthly unless domain/annual; estimate annual cleanly
+            val isLikelyMonthly = bill.category == BillCategory.MEMBERSHIP &&
+                (bill.rawSnippet.contains("month", ignoreCase = true) ||
+                    bill.rawSnippet.contains("月") ||
+                    bill.rawSnippet.contains("Plus", ignoreCase = true) ||
+                    bill.rawSnippet.contains("Pro", ignoreCase = true)) &&
+                !bill.rawSnippet.contains("year", ignoreCase = true) &&
+                !bill.rawSnippet.contains("annual", ignoreCase = true) &&
+                !bill.rawSnippet.contains("年")
+            val annualCny = if (isLikelyMonthly) approxCny * 12L else approxCny
+            SubscriptionItemUi(bill = bill, approxAnnualCnyCents = annualCny)
+        }
+        val annualTotal = items.sumOf { it.approxAnnualCnyCents }
+        return SubscriptionCostOverview(
+            items = items,
+            approxAnnualTotalCnyCents = annualTotal,
+            approxMonthlyTotalCnyCents = annualTotal / 12L
+        )
+    }
+
     private fun isActionable(bill: SmsBill, today: LocalDate, zone: ZoneId): Boolean {
         if (bill.isPaid || bill.isDismissed) return false
         val due = bill.dueDate
@@ -493,14 +608,16 @@ class SmsFinanceViewModel @Inject constructor(
         val isScanning: Boolean,
         val meta: SmsScanMeta,
         val emailAccounts: List<EmailAccount>,
-        val blockedSources: List<String>
+        val blockedSources: List<String>,
+        val feeMap: Map<String, BankFeeProgressUi>
     )
 
     private data class BillsSnapshot(
         val actionable: List<BillRowUi>,
         val history: List<BillRowUi>,
         val dismissed: List<BillRowUi>,
-        val selectedCategory: BillCategory?
+        val selectedCategory: BillCategory?,
+        val subscriptionOverview: SubscriptionCostOverview
     )
 
     private data class AnalyticsSnapshot(

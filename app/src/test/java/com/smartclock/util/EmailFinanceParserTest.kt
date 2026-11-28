@@ -137,5 +137,18 @@ class EmailFinanceParserTest {
         assertEquals(14752L, result.repayments.first().amountCents)
         assertFalse(EmailFinanceParser.isCandidateHeader("promo@shop.com", "Shop", "Black Friday 50% OFF"))
         assertFalse(EmailFinanceParser.isCandidateHeader("sc-noreply@google.com", "Google Search Console", "New indexing issue detected for imagetolocation.com"))
+
+        // OAuth account-data sharing notice must NEVER be parsed as a subscription bill
+        val oauthEmail = RawEmailMessage(
+            uid = 202L,
+            fromAddress = "no-reply@accounts.google.com",
+            fromName = "Google",
+            subject = "You shared some Google Account data with imagetolocation.com",
+            htmlBody = "<html><body><p>You shared some Google Account data with imagetolocation.com. Keep track of your third-party apps.</p></body></html>",
+            textBody = null,
+            dateMillis = millis(2026, 11, 28)
+        )
+        val oauthResult = EmailFinanceParser.extractBatch(listOf(oauthEmail), zone)
+        assertEquals(0, oauthResult.bills.size)
     }
 }

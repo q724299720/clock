@@ -53,7 +53,9 @@ object EmailFinanceParser {
     private val EXCLUDED_SUBJECT_KEYWORDS = listOf(
         "验证码", "登录提醒", "安全提醒", "密码重置", "快递", "物流", "招聘", "简历",
         "verification code", "verify your email", "confirm your email",
-        "password reset", "sign-in", "new sign in", "security alert",
+        "password reset", "sign-in", "new sign in", "security alert", "security checkup",
+        "shared some google account data", "access to your google account",
+        "third-party app", "connected to your account", "granted access", "account data",
         "newsletter", "digest", "webinar", "black friday", "% off", "promo code",
         "special offer", "flash sale", "tracking number", "shipped", "delivered",
         "search console", "indexing", "coverage issue", "new issue detected",
@@ -235,13 +237,15 @@ object EmailFinanceParser {
             append("\n")
             if (doc != null) {
                 doc.select("script, style, noscript").remove()
-                append(doc.body()?.text().orEmpty())
+                append(doc.body().text())
             } else {
                 append(email.textBody.orEmpty())
             }
         }.replace(Regex("\\s+"), " ").trim()
 
         if (plainText.length < 15) return
+        val lowerPlain = plainText.lowercase(Locale.US)
+        if (EXCLUDED_SUBJECT_KEYWORDS.any { lowerPlain.contains(it) }) return
         val emailDate = Instant.ofEpochMilli(email.dateMillis).atZone(zoneId).toLocalDate()
         val fromDomain = extractRootDomain(email.fromAddress.lowercase(Locale.US))
 
@@ -286,16 +290,23 @@ object EmailFinanceParser {
         )
         if (score < 4) return
 
-        // Require either a concrete future/recent due date OR explicit overdue/past-due/arrears signal
-        val isUrgentArrears = plainText.contains("past due", ignoreCase = true) ||
-            plainText.contains("payment failed", ignoreCase = true) ||
-            plainText.contains("overdue", ignoreCase = true) ||
-            plainText.contains("欠费") ||
-            plainText.contains("停服")
-        if (dueDate == null && !isUrgentArrears) return
+        // Require either a concrete future/recent due date with billing/renewal intent,
+        // OR explicit overdue/past-due/arrears signal with an amount
+        val hasBillingOrRenewalWord = listOf(
+            "renew", "expir", "invoice", "payment due", "amount due", "billing", "past due", "overdue",
+            "payment failed", "charged on", "subscription", "账单", "到期", "续费", "欠费", "应还", "缴费", "扣款"
+        ).any { lowerPlain.contains(it) }
+        if (!hasBillingOrRenewalWord) return
+
+        val isUrgentArrears = lowerPlain.contains("past due") ||
+            lowerPlain.contains("payment failed") ||
+            lowerPlain.contains("overdue") ||
+            lowerPlain.contains("欠费") ||
+            lowerPlain.contains("停服")
+        if (dueDate == null && (!isUrgentArrears || amountCents == 0L)) return
 
         val billMonth = YearMonth.from(dueDate ?: emailDate).toString()
-        val itemTitle = domainItem ?: extractPlanTitle(email.subject, serviceName)
+        val itemTitle = domainItem ?: extractPlanTitle(email.subject)
         val keySuffix = itemTitle?.lowercase(Locale.US) ?: billMonth
         val dedupKey = "bill|${category.code}|$serviceName|$keySuffix|${dueDate ?: billMonth}"
 
@@ -693,7 +704,7 @@ object EmailFinanceParser {
         return null
     }
 
-    private fun extractPlanTitle(subject: String, serviceName: String): String? {
+    private fun extractPlanTitle(subject: String): String? {
         val knownPlans = listOf(
             "ChatGPT Plus", "ChatGPT Pro", "Claude Pro", "GitHub Copilot", "GitHub Pro",
             "iCloud+", "Apple One", "Google One", "Microsoft 365", "Cursor Pro", "Windsurf Pro",

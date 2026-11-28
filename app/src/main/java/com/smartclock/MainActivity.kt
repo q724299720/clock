@@ -15,11 +15,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.smartclock.data.local.SessionStore
+import com.smartclock.data.repository.SmsFinanceRepository
 import com.smartclock.ui.SmartClockNav
 import com.smartclock.ui.theme.SmartClockTheme
 import com.smartclock.wear.bridge.HuaweiWearBridgeGateway
 import com.smartclock.wear.bridge.WearBridgePermissionCoordinator
 import dagger.hilt.android.AndroidEntryPoint
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class MainLaunchRequest(
@@ -30,6 +33,7 @@ data class MainLaunchRequest(
 class MainActivity : ComponentActivity() {
 
     @Inject lateinit var session: SessionStore
+    @Inject lateinit var smsFinanceRepository: SmsFinanceRepository
     @Inject lateinit var wearBridgeGateway: HuaweiWearBridgeGateway
     @Inject lateinit var wearBridgePermissionCoordinator: WearBridgePermissionCoordinator
     private var launchRequest by mutableStateOf<MainLaunchRequest?>(null)
@@ -68,6 +72,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        lifecycleScope.launch {
+            smsFinanceRepository.runDailyCatchUpIfDue()
+        }
         if (wearPermissionChecked) {
             return
         }

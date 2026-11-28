@@ -32,5 +32,6 @@ data class SmsBillEntity(
     val paidCents: Long = 0L,
     val paidReason: String? = null,
     val isDismissed: Int = 0,
-    val itemTitle: String? = null
+    val itemTitle: String? = null,
+    val reconcileTrail: String? = null
 )

@@ -138,7 +138,8 @@ data class SmsBill(
     val paidCents: Long = 0L,
     val paidReason: String? = null,
     val isDismissed: Boolean = false,
-    val itemTitle: String? = null
+    val itemTitle: String? = null,
+    val reconcileTrail: String? = null
 ) {
     val remainingCents: Long
         get() = if (isPaid) 0L else (amountCents - paidCents).coerceAtLeast(0L)
@@ -215,4 +216,20 @@ fun formatYuanPlain(amountCents: Long): String {
     val yuan = abs / 100
     val cents = abs % 100
     return String.format(Locale.US, "%d.%02d", yuan, cents)
+}
+
+/**
+ * Approximate reference conversion to CNY cents for fixed subscription / domain annual cost overview.
+ */
+fun approximateCnyCents(amountCents: Long, currency: String = "CNY"): Long {
+    val rate = when (currency.uppercase(Locale.US)) {
+        "CNY", "RMB" -> 1.0
+        "USD" -> 7.25
+        "EUR" -> 7.85
+        "GBP" -> 9.20
+        "HKD" -> 0.93
+        "JPY" -> 0.048
+        else -> 1.0
+    }
+    return kotlin.math.round(amountCents * rate).toLong()
 }

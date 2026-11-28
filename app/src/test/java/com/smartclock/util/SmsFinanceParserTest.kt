@@ -155,6 +155,9 @@ class SmsFinanceParserTest {
         )
         assertTrue(abcTailResult.bills.first().isPaid)
         assertEquals("多笔累计+借记卡尾款核销", abcTailResult.bills.first().paidReason)
+        val trail = abcTailResult.bills.first().reconcileTrail.orEmpty()
+        assertTrue(trail.contains("6,800.00"))
+        assertTrue(trail.contains("37.73"))
     }
 
     @Test

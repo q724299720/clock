@@ -179,4 +179,28 @@ interface SmsFinanceDao {
 
     @Query("DELETE FROM finance_blocked_sources WHERE institution = :institution")
     suspend fun removeBlockedSource(institution: String)
+
+    // --- Annual Fee Waiver Swipe Targets ---
+
+    @Query("SELECT * FROM bank_fee_targets")
+    fun observeBankFeeTargets(): Flow<List<BankFeeTargetEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBankFeeTarget(target: BankFeeTargetEntity)
+
+    @Query("DELETE FROM bank_fee_targets WHERE bankName = :bankName")
+    suspend fun deleteBankFeeTarget(bankName: String)
+
+    // --- Yearly per-bank spend counts (for annual-fee waiver progress) ---
+
+    @Query(
+        """
+        SELECT bankName, SUM(amountCents) AS totalCents, COUNT(*) AS txCount
+        FROM sms_transactions
+        WHERE txType = 'SPEND' AND txMonth LIKE :yearPrefix AND currency = 'CNY'
+        GROUP BY bankName
+        ORDER BY txCount DESC, totalCents DESC
+        """
+    )
+    fun observeBankTotalsForYear(yearPrefix: String): Flow<List<BankSpendRow>>
 }

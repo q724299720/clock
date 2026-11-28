@@ -255,4 +255,19 @@ object DatabaseMigrations {
             )
         }
     }
+
+    val MIGRATION_7_8 = object : Migration(7, 8) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE sms_bills ADD COLUMN reconcileTrail TEXT")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS bank_fee_targets (
+                    bankName TEXT PRIMARY KEY NOT NULL,
+                    annualTargetSwipes INTEGER NOT NULL,
+                    updatedAt INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+    }
 }

@@ -7,11 +7,13 @@ import com.smartclock.data.local.CountdownRuntimeStore
 import com.smartclock.data.local.SessionStore
 import com.smartclock.data.repository.AlarmRepository
 import com.smartclock.data.repository.DeletedAlarmRepository
+import com.smartclock.data.repository.SmsFinanceRepository
 import com.smartclock.data.sync.SyncScheduler
 import com.smartclock.domain.model.Alarm
 import com.smartclock.domain.model.CountdownStatus
 import com.smartclock.domain.model.AlarmType
 import com.smartclock.domain.model.DeletedAlarmSnapshot
+import com.smartclock.domain.model.SmsBill
 import com.smartclock.service.AlarmScheduler
 import com.smartclock.util.ReminderScheduleResolver
 import com.smartclock.util.TimeFormat
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -57,6 +60,7 @@ sealed interface AlarmSaveState {
 class AlarmViewModel @Inject constructor(
     private val repo: AlarmRepository,
     private val deletedAlarmRepository: DeletedAlarmRepository,
+    private val smsFinanceRepository: SmsFinanceRepository,
     private val scheduler: AlarmScheduler,
     private val session: SessionStore,
     private val syncScheduler: SyncScheduler,
@@ -67,6 +71,11 @@ class AlarmViewModel @Inject constructor(
     val alarms: StateFlow<List<Alarm>> =
         session.userIdFlow
             .flatMapLatest { uid -> repo.observeAlarms(uid) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val unpaidBills: StateFlow<List<SmsBill>> =
+        smsFinanceRepository.observeAllBills()
+            .map { list -> list.filter { !it.isPaid && !it.isDismissed } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val countdownRuntime =

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.smartclock.data.local.BankFeeTargetEntity
 import com.smartclock.data.local.BankSpendRow
 import com.smartclock.data.local.EmailAccountEntity
 import com.smartclock.data.local.FinanceBlockedSourceEntity
@@ -93,6 +94,70 @@ class SmsFinanceRepository @Inject constructor(
 
     fun observeBlockedSources(): Flow<List<String>> =
         dao.observeBlockedSources().map { list -> list.map { it.institution } }
+
+    fun observeBankFeeTargets(): Flow<Map<String, Int>> =
+        dao.observeBankFeeTargets().map { list ->
+            list.associate { it.bankName to it.annualTargetSwipes }
+        }
+
+    fun observeCurrentYearBankSwipes(year: Int = LocalDate.now().year): Flow<List<BankSpendSummary>> =
+        dao.observeBankTotalsForYear("$year-%").map { rows ->
+            rows.map(BankSpendRow::toDomain)
+        }
+
+    suspend fun setBankFeeTarget(bankName: String, targetSwipes: Int) {
+        if (targetSwipes <= 0) {
+            dao.deleteBankFeeTarget(bankName)
+        } else {
+            dao.upsertBankFeeTarget(
+                BankFeeTargetEntity(
+                    bankName = bankName,
+                    annualTargetSwipes = targetSwipes.coerceIn(1, 200),
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    /**
+     * Foreground catch-up safeguard for HarmonyOS / aggressive Android Doze:
+     * If daily sync is enabled, today's scheduled sync time (default 09:30) has already passed,
+     * and no scan has run since today's scheduled time, runs a silent background sync once.
+     */
+    suspend fun runDailyCatchUpIfDue(): Boolean {
+        val meta = metaStore.meta.value
+        if (!meta.dailySyncEnabled) return false
+
+        val hasSmsPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_SMS
+        ) == PackageManager.PERMISSION_GRANTED
+        val hasEmail = dao.getEnabledEmailAccounts().isNotEmpty()
+        if (!hasSmsPerm && !hasEmail) return false
+
+        val zone = ZoneId.systemDefault()
+        val nowZdt = java.time.ZonedDateTime.now(zone)
+        val todayScheduled = nowZdt
+            .withHour(meta.dailySyncHour.coerceIn(0, 23))
+            .withMinute(meta.dailySyncMinute.coerceIn(0, 59))
+            .withSecond(0)
+            .withNano(0)
+        if (nowZdt.isBefore(todayScheduled)) return false
+
+        val scheduledMillis = todayScheduled.toInstant().toEpochMilli()
+        val lastRun = maxOf(meta.lastScanAt, meta.lastDailyRunAt)
+        if (lastRun >= scheduledMillis) return false
+
+        runCatching {
+            scanAllSources(
+                monthsBack = 12,
+                includeEmail = true,
+                fullEmailRescan = false,
+                fromDailyWorker = true
+            )
+        }
+        return true
+    }
 
     fun observeMonthlyTotals(txType: SmsTxType): Flow<List<MonthlySpendSummary>> =
         dao.observeMonthlyTotals(txType.code).map { rows ->
@@ -341,9 +406,21 @@ class SmsFinanceRepository @Inject constructor(
                     paidCents = finalPaidCents,
                     paidReason = finalPaidReason,
                     isDismissed = if (isDismissed) 1 else 0,
-                    itemTitle = item.itemTitle ?: existing?.itemTitle
+                    itemTitle = item.itemTitle ?: existing?.itemTitle,
+                    reconcileTrail = item.reconcileTrail ?: existing?.reconcileTrail
                 )
             }
+
+            // Auto-clean previously stored Google OAuth non-billing notices
+            existingByKey.values
+                .filter { entity ->
+                    entity.isDismissed == 0 &&
+                        entity.rawSnippet.contains("shared some google account data", ignoreCase = true)
+                }
+                .forEach { noisy ->
+                    noisy.linkedAlarmId?.let { alarmIdsToDisable += it }
+                    dao.setBillDismissed(noisy.id, 1, now)
+                }
 
             if (mergedEntities.isNotEmpty()) {
                 dao.upsertBills(mergedEntities)
@@ -691,7 +768,8 @@ private fun SmsBillEntity.toDomain(): SmsBill = SmsBill(
     paidCents = paidCents,
     paidReason = paidReason,
     isDismissed = isDismissed == 1,
-    itemTitle = itemTitle
+    itemTitle = itemTitle,
+    reconcileTrail = reconcileTrail
 )
 
 private fun SmsTransactionEntity.toDomain(): SmsTransaction = SmsTransaction(

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalance
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -42,10 +43,13 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Subscriptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -92,7 +96,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartclock.data.local.SmsScanMeta
 import com.smartclock.domain.model.BankSpendSummary
 import com.smartclock.domain.model.BillCategory
-import com.smartclock.domain.model.FinanceDataSource
 import com.smartclock.domain.model.MonthlySpendSummary
 import com.smartclock.domain.model.SmsBill
 import com.smartclock.domain.model.SmsTransaction
@@ -131,6 +134,9 @@ fun SmsFinanceScreen(
     var historyExpanded by rememberSaveable { mutableStateOf(false) }
     var dismissedExpanded by rememberSaveable { mutableStateOf(false) }
     var expandedBank by rememberSaveable { mutableStateOf<String?>(null) }
+    var detailBillId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var feeTargetBank by rememberSaveable { mutableStateOf<String?>(null) }
+
     var hasSmsPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
@@ -177,7 +183,6 @@ fun SmsFinanceScreen(
         }
     }
 
-    // Automatically run initial 12-month scan once if permission granted and never scanned
     LaunchedEffect(hasSmsPermission, state.scanMeta.lastScanAt) {
         if (hasSmsPermission && state.scanMeta.lastScanAt == 0L && !state.isScanning) {
             vm.scanAll(monthsBack = 12)
@@ -185,6 +190,16 @@ fun SmsFinanceScreen(
     }
 
     val canShowContent = hasSmsPermission || state.emailAccounts.isNotEmpty()
+    val remindTimeText = String.format(
+        Locale.US,
+        "%02d:%02d",
+        state.scanMeta.remindHour,
+        state.scanMeta.remindMinute
+    )
+    val selectedDetailRow = remember(detailBillId, state.actionableBills, state.historyBills, state.dismissedBills) {
+        val id = detailBillId ?: return@remember null
+        (state.actionableBills + state.historyBills + state.dismissedBills).firstOrNull { it.bill.id == id }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -309,11 +324,13 @@ fun SmsFinanceScreen(
                 when (activeTab) {
                     FinanceTab.BILLS -> BillsTabContent(
                         state = state,
+                        remindTimeText = remindTimeText,
                         historyExpanded = historyExpanded,
                         dismissedExpanded = dismissedExpanded,
                         onToggleHistory = { historyExpanded = !historyExpanded },
                         onToggleDismissed = { dismissedExpanded = !dismissedExpanded },
                         onSelectCategory = vm::selectCategory,
+                        onOpenDetail = { bill -> detailBillId = bill.id },
                         onCreateAllReminders = vm::createRemindersForAllActionable,
                         onCreateSingleReminder = vm::createReminderForBill,
                         onOpenAlarm = onOpenAlarm,
@@ -329,6 +346,7 @@ fun SmsFinanceScreen(
                         onToggleBank = { bank ->
                             expandedBank = if (expandedBank == bank) null else bank
                         },
+                        onEditFeeTarget = { bank -> feeTargetBank = bank },
                         onSelectMode = { mode ->
                             expandedBank = null
                             vm.selectAnalyticsMode(mode)
@@ -340,11 +358,38 @@ fun SmsFinanceScreen(
                         onSelectMonth = { month ->
                             expandedBank = null
                             vm.selectMonth(month)
-                        }
+                        },
+                        onOpenSubDetail = { bill -> detailBillId = bill.id }
                     )
                 }
             }
         }
+    }
+
+    if (selectedDetailRow != null) {
+        BillDetailSheet(
+            row = selectedDetailRow,
+            remindTimeText = remindTimeText,
+            onDismiss = { detailBillId = null },
+            onCreateReminder = vm::createReminderForBill,
+            onOpenAlarm = onOpenAlarm,
+            onSetPaid = vm::setBillPaid,
+            onDismissBill = vm::dismissBill
+        )
+    }
+
+    if (feeTargetBank != null) {
+        val bank = feeTargetBank!!
+        val currentTarget = state.bankFeeProgressMap[bank]?.targetSwipes ?: 0
+        FeeTargetPickerDialog(
+            bankName = bank,
+            currentTarget = currentTarget,
+            onDismiss = { feeTargetBank = null },
+            onSelect = { target ->
+                vm.setBankFeeTarget(bank, target)
+                feeTargetBank = null
+            }
+        )
     }
 
     if (showSettingsSheet) {
@@ -370,6 +415,63 @@ fun SmsFinanceScreen(
             onUnblockSource = vm::unblockInstitution
         )
     }
+}
+
+@Composable
+private fun FeeTargetPickerDialog(
+    bankName: String,
+    currentTarget: Int,
+    onDismiss: () -> Unit,
+    onSelect: (Int) -> Unit
+) {
+    val options = listOf(0, 5, 6, 8, 12, 15)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("$bankName · 免年费刷卡目标") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "设置本年度免年费所需刷卡笔数，系统将根据已统计的刷卡次数自动追踪进度。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    options.chunked(3).forEach { rowOptions ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowOptions.forEach { target ->
+                                val selected = target == currentTarget
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { onSelect(target) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (target == 0) "不追踪" else "${target} 笔/年",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 
 @Composable
@@ -551,11 +653,13 @@ private fun ScanMetaStrip(
 @Composable
 private fun BillsTabContent(
     state: SmsFinanceUiState,
+    remindTimeText: String,
     historyExpanded: Boolean,
     dismissedExpanded: Boolean,
     onToggleHistory: () -> Unit,
     onToggleDismissed: () -> Unit,
     onSelectCategory: (BillCategory?) -> Unit,
+    onOpenDetail: (SmsBill) -> Unit,
     onCreateAllReminders: () -> Unit,
     onCreateSingleReminder: (SmsBill) -> Unit,
     onOpenAlarm: (Long) -> Unit,
@@ -573,12 +677,6 @@ private fun BillsTabContent(
     val foreignCount = remember(state.actionableBills) {
         state.actionableBills.count { it.bill.currency != "CNY" }
     }
-    val remindTimeText = String.format(
-        Locale.US,
-        "%02d:%02d",
-        state.scanMeta.remindHour,
-        state.scanMeta.remindMinute
-    )
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -662,7 +760,7 @@ private fun BillsTabContent(
                             }
                         } else {
                             Text(
-                                text = "✓ 全部近期待付账单已设前一天 $remindTimeText 提醒（不需要的可点卡片「删除」）",
+                                text = "✓ 全部近期待付账单已设前一天 $remindTimeText 提醒（点卡片看核销明细）",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -675,6 +773,7 @@ private fun BillsTabContent(
                 BillCard(
                     row = row,
                     remindTimeText = remindTimeText,
+                    onClickCard = { onOpenDetail(row.bill) },
                     onCreateReminder = { onCreateSingleReminder(row.bill) },
                     onOpenAlarm = onOpenAlarm,
                     onSetPaid = { onSetPaid(row.bill, true) },
@@ -711,7 +810,7 @@ private fun BillsTabContent(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "已自动核销（还清/自动扣款/累计还清）及历史账单均已归入下方折叠列表。",
+                            text = "已自动核销及历史账单均已归入下方折叠列表，点击任意账单可查看完整核销证据链。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -734,6 +833,7 @@ private fun BillsTabContent(
                     BillCard(
                         row = row,
                         remindTimeText = remindTimeText,
+                        onClickCard = { onOpenDetail(row.bill) },
                         onCreateReminder = { onCreateSingleReminder(row.bill) },
                         onOpenAlarm = onOpenAlarm,
                         onSetPaid = if (!row.bill.isPaid) {
@@ -768,6 +868,7 @@ private fun BillsTabContent(
                     BillCard(
                         row = row,
                         remindTimeText = remindTimeText,
+                        onClickCard = { onOpenDetail(row.bill) },
                         onCreateReminder = {},
                         onOpenAlarm = onOpenAlarm,
                         onSetPaid = null,
@@ -846,6 +947,7 @@ private fun CategoryFilterChip(
 private fun BillCard(
     row: BillRowUi,
     remindTimeText: String,
+    onClickCard: () -> Unit,
     onCreateReminder: () -> Unit,
     onOpenAlarm: (Long) -> Unit,
     onSetPaid: (() -> Unit)?,
@@ -874,7 +976,9 @@ private fun BillCard(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClickCard),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
@@ -965,7 +1069,7 @@ private fun BillCard(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                     ) {
                         Text(
-                            text = bill.source.label,
+                            text = "${bill.source.label} · 详情›",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -1115,9 +1219,11 @@ private fun AnalyticsTabContent(
     state: SmsFinanceUiState,
     expandedBank: String?,
     onToggleBank: (String) -> Unit,
+    onEditFeeTarget: (String) -> Unit,
     onSelectMode: (SmsTxType) -> Unit,
     onStepMonth: (Int) -> Unit,
-    onSelectMonth: (String?) -> Unit
+    onSelectMonth: (String?) -> Unit,
+    onOpenSubDetail: (SmsBill) -> Unit
 ) {
     val maxBankCents = remember(state.bankSummaries) {
         state.bankSummaries.maxOfOrNull { it.totalCents }?.coerceAtLeast(1L) ?: 1L
@@ -1214,9 +1320,19 @@ private fun AnalyticsTabContent(
             )
         }
 
+        // #7: 12-Month Annual Spending Overview Card
+        if (state.annualInsight.activeMonthCount > 0) {
+            item(key = "annual_insight_card") {
+                AnnualInsightCard(
+                    insight = state.annualInsight,
+                    mode = state.analyticsMode
+                )
+            }
+        }
+
         item(key = "bank_breakdown_title") {
             Text(
-                text = "各银行信用卡统计",
+                text = "各银行信用卡统计与免年费进度",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -1243,11 +1359,23 @@ private fun AnalyticsTabContent(
                 BankSpendCard(
                     summary = bank,
                     mode = state.analyticsMode,
+                    feeProgress = state.bankFeeProgressMap[bank.bankName],
                     totalPeriodCents = state.periodTotalCents.coerceAtLeast(1L),
                     maxBankCents = maxBankCents,
                     expanded = expandedBank == bank.bankName,
                     transactions = txsByBank[bank.bankName].orEmpty(),
-                    onClick = { onToggleBank(bank.bankName) }
+                    onClick = { onToggleBank(bank.bankName) },
+                    onEditFeeTarget = { onEditFeeTarget(bank.bankName) }
+                )
+            }
+        }
+
+        // #6: Fixed Subscriptions & Domains Annual Cost Overview
+        if (state.subscriptionOverview.items.isNotEmpty()) {
+            item(key = "subscription_overview_card") {
+                SubscriptionOverviewCard(
+                    overview = state.subscriptionOverview,
+                    onClickItem = onOpenSubDetail
                 )
             }
         }
@@ -1261,6 +1389,223 @@ private fun AnalyticsTabContent(
                     maxMonthCents = maxMonthCents,
                     onSelectMonth = { onSelectMonth(it) }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnnualInsightCard(
+    insight: AnnualSpendInsight,
+    mode: SmsTxType
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Insights,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "近 ${insight.activeMonthCount} 个月年度消费总结",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                InsightMetricTile(
+                    label = "累计总额",
+                    value = formatYuan(insight.total12mCents),
+                    modifier = Modifier.weight(1f)
+                )
+                InsightMetricTile(
+                    label = "月均消费",
+                    value = formatYuan(insight.monthlyAvgCents),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                InsightMetricTile(
+                    label = if (insight.peakMonth != null) "峰值月份 (${formatMonthShort(insight.peakMonth)})" else "峰值月份",
+                    value = formatYuan(insight.peakMonthCents),
+                    modifier = Modifier.weight(1f)
+                )
+                InsightMetricTile(
+                    label = if (mode == SmsTxType.SPEND) "单笔均价 (${insight.totalTxCount12m}笔)" else "单期均额 (${insight.totalTxCount12m}期)",
+                    value = formatYuan(insight.avgPerTxCents),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InsightMetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionOverviewCard(
+    overview: SubscriptionCostOverview,
+    onClickItem: (SmsBill) -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Subscriptions,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "固定订阅与域名开销",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = "共 ${overview.items.size} 项",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (overview.approxAnnualTotalCnyCents > 0L) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    InsightMetricTile(
+                        label = "折合年度固定支出",
+                        value = "≈ ${formatYuan(overview.approxAnnualTotalCnyCents)}",
+                        modifier = Modifier.weight(1f)
+                    )
+                    InsightMetricTile(
+                        label = "折合月均固定支出",
+                        value = "≈ ${formatYuan(overview.approxMonthlyTotalCnyCents)}",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            val today = remember { LocalDate.now() }
+            overview.items.forEach { item ->
+                val bill = item.bill
+                val isPastDue = !bill.isPaid && bill.dueDate != null && bill.dueDate.isBefore(today)
+                val statusOrPriceText = when {
+                    bill.amountCents > 0L -> formatMoney(bill.amountCents, bill.currency)
+                    bill.isPaid -> "已续费"
+                    isPastDue -> "已过期"
+                    else -> "待续费"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onClickItem(bill) }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = bill.displayTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${bill.category.label} · ${bill.dueDate?.let { "到期 $it" } ?: "见详情"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = statusOrPriceText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isPastDue && bill.amountCents <= 0L) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                        if (bill.currency != "CNY" && bill.amountCents > 0L) {
+                            Text(
+                                text = "≈ ${formatYuan(item.approxAnnualCnyCents)}/年",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1399,11 +1744,13 @@ private fun SpendHeroCard(
 private fun BankSpendCard(
     summary: BankSpendSummary,
     mode: SmsTxType,
+    feeProgress: BankFeeProgressUi?,
     totalPeriodCents: Long,
     maxBankCents: Long,
     expanded: Boolean,
     transactions: List<SmsTransaction>,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onEditFeeTarget: () -> Unit
 ) {
     val unit = if (mode == SmsTxType.SPEND) "笔" else "期"
     val sharePct = remember(summary.totalCents, totalPeriodCents) {
@@ -1432,7 +1779,8 @@ private fun BankSpendCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Surface(
                         shape = CircleShape,
@@ -1454,10 +1802,20 @@ private fun BankSpendCard(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
+                        val avgCents = if (summary.txCount > 0) summary.totalCents / summary.txCount else 0L
                         Text(
-                            text = String.format(Locale.US, "%d %s · 占比 %.1f%%", summary.txCount, unit, sharePct),
+                            text = String.format(
+                                Locale.US,
+                                "%d %s · 占比 %.1f%% · 均 %s",
+                                summary.txCount,
+                                unit,
+                                sharePct,
+                                formatYuan(avgCents)
+                            ),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1490,6 +1848,57 @@ private fun BankSpendCard(
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(4.dp))
                         .background(MaterialTheme.colorScheme.primary)
+                )
+            }
+
+            // #4: Annual-Fee Waiver Swipe Progress Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onEditFeeTarget)
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val target = feeProgress?.targetSwipes ?: 0
+                val swipes = feeProgress?.swipesThisYear ?: 0
+                val year = feeProgress?.year ?: LocalDate.now().year
+                val feeLabel = when {
+                    target <= 0 -> "${year}年已刷 $swipes 笔 · 设免年费目标"
+                    swipes >= target -> "${year}年已刷 $swipes/$target 笔 · 已免年费 ✓"
+                    else -> "${year}年已刷 $swipes/$target 笔 · 还差 ${target - swipes} 笔免年费"
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (target > 0 && swipes >= target) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = feeLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (target > 0 && swipes >= target) {
+                            MaterialTheme.colorScheme.primary
+                        } else if (target > 0) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontWeight = if (target > 0) FontWeight.Medium else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = if (target > 0) "修改" else "设置",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
 
@@ -1645,4 +2054,9 @@ private fun formatMonthLabel(txMonth: String?): String {
     if (txMonth.isNullOrBlank()) return "全部月份"
     val parts = txMonth.split("-")
     return if (parts.size == 2) "${parts[0]}年${parts[1].toIntOrNull() ?: parts[1]}月" else txMonth
+}
+
+private fun formatMonthShort(txMonth: String): String {
+    val parts = txMonth.split("-")
+    return if (parts.size == 2) "${parts[1].toIntOrNull() ?: parts[1]}月" else txMonth
 }

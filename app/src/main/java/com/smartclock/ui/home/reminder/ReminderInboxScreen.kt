@@ -82,6 +82,7 @@ import com.smartclock.domain.model.CalendarType
 import com.smartclock.domain.model.CountdownRuntime
 import com.smartclock.domain.model.CountdownStatus
 import com.smartclock.domain.model.ScheduleMode
+import com.smartclock.domain.model.formatYuan
 import com.smartclock.ui.alarm.AlarmUiEvent
 import com.smartclock.ui.alarm.AlarmViewModel
 import com.smartclock.ui.component.SwipeRevealDeleteContainer
@@ -157,6 +158,7 @@ fun ReminderInboxScreen(
     vm: AlarmViewModel = hiltViewModel()
 ) {
     val alarms by vm.alarms.collectAsStateWithLifecycle()
+    val unpaidBills by vm.unpaidBills.collectAsStateWithLifecycle()
     val countdownRuntime by vm.countdownRuntime.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -172,6 +174,7 @@ fun ReminderInboxScreen(
     var pastSectionExpanded by rememberSaveable { mutableStateOf(false) }
     var showClearPastDialog by rememberSaveable { mutableStateOf(false) }
     var showQuickSheet by rememberSaveable { mutableStateOf(false) }
+    var billBannerDismissed by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val now by produceState(
         initialValue = System.currentTimeMillis(),
@@ -350,6 +353,73 @@ fun ReminderInboxScreen(
                         modifier = Modifier.weight(1f),
                         onClick = { timeFilter = item }
                     )
+                }
+            }
+
+            val nearDueBills = remember(unpaidBills, now) {
+                val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
+                unpaidBills.filter { bill ->
+                    val due = bill.dueDate
+                    if (due != null) {
+                        !due.isBefore(today.minusDays(3)) && !due.isAfter(today.plusDays(10))
+                    } else {
+                        val smsDay = Instant.ofEpochMilli(bill.smsDate).atZone(ZoneId.systemDefault()).toLocalDate()
+                        !smsDay.isBefore(today.minusDays(7))
+                    }
+                }
+            }
+            if (!billBannerDismissed && !selectionMode && nearDueBills.isNotEmpty() && timeFilter != ReminderTimeFilter.PAST) {
+                val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
+                val within7 = nearDueBills.any { it.dueDate == null || !it.dueDate.isAfter(today.plusDays(7)) }
+                val cnySum = nearDueBills.filter { it.currency == "CNY" }.sumOf { it.effectiveDueCents }
+                val labelPrefix = if (within7) "近7天" else "近10天"
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp)
+                        .clickable(onClick = onOpenSmsFinance),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = buildString {
+                                append("$labelPrefix ${nearDueBills.size} 笔待付")
+                                if (cnySum > 0L) append(" · ${formatYuan(cnySum)}")
+                                append(" ›")
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { billBannerDismissed = true },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "收起账单条",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                 }
             }
 

@@ -3,9 +3,12 @@ package com.smartclock.util
 import com.smartclock.domain.model.BillCategory
 import com.smartclock.domain.model.FinanceDataSource
 import com.smartclock.domain.model.SmsTxType
+import com.smartclock.domain.model.formatMoney
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 enum class RepaymentKind {
     EXPLICIT_PAID_OFF,
@@ -32,7 +35,8 @@ data class ParsedFinanceBill(
     val paidCents: Long = 0L,
     val paidReason: String? = null,
     val rawSnippet: String,
-    val isRemainingUpdateOnly: Boolean = false
+    val isRemainingUpdateOnly: Boolean = false,
+    val reconcileTrail: String? = null
 )
 
 data class ParsedFinanceTx(
@@ -83,6 +87,10 @@ object FinanceCrossSourceMerger {
     private const val TWO_DAYS_MS = 2L * 86_400_000L
     private const val ONE_DAY_MS = 86_400_000L
     private const val L3_MIN_AMOUNT_CENTS = 5_000L // 50.00 CNY
+    private val TRAIL_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.US)
+
+    private fun fmtTime(millis: Long, zoneId: ZoneId): String =
+        Instant.ofEpochMilli(millis).atZone(zoneId).format(TRAIL_TIME_FMT)
 
     fun mergeAndReconcile(
         smsBills: List<ParsedFinanceBill>,
@@ -99,9 +107,9 @@ object FinanceCrossSourceMerger {
         for (incoming in allBills) {
             val existing = billsByKey[incoming.dedupKey]
             if (existing == null) {
-                billsByKey[incoming.dedupKey] = MutableBill(incoming)
+                billsByKey[incoming.dedupKey] = MutableBill(incoming, zoneId)
             } else {
-                existing.mergeFrom(incoming)
+                existing.mergeFrom(incoming, zoneId)
             }
         }
 
@@ -160,18 +168,23 @@ object FinanceCrossSourceMerger {
                 target.isPaid = true
                 target.paidCents = maxOf(target.paidCents, event.amountCents, target.amountCents)
                 target.paidReason = event.sourceLabel
+                val amtStr = if (event.amountCents > 0L) " ${formatMoney(event.amountCents, event.currency)}" else ""
+                target.addTrail("${fmtTime(event.eventTime, zoneId)} ${event.sourceLabel}$amtStr → 已结清")
             }
 
             RepaymentKind.AUTO_DEDUCT -> {
                 val target = candidates.first()
                 target.paidCents += event.amountCents
                 target.repaymentCount++
-                // Allow +-1.00 CNY tolerance for estimated vs actual loan interest auto-deduction
+                target.lastRepaymentTime = maxOf(target.lastRepaymentTime, event.eventTime)
                 val tolerance = if (target.category == BillCategory.LOAN) 100L else 1L
                 if (target.amountCents == 0L || target.paidCents >= target.amountCents - tolerance) {
                     target.isPaid = true
                     target.paidCents = maxOf(target.paidCents, target.amountCents)
                     target.paidReason = event.sourceLabel
+                    target.addTrail("${fmtTime(event.eventTime, zoneId)} 自动扣款 ${formatMoney(event.amountCents, event.currency)} → 自动核销已付")
+                } else {
+                    target.addTrail("${fmtTime(event.eventTime, zoneId)} 自动扣款 ${formatMoney(event.amountCents, event.currency)}（已累计 ${formatMoney(target.paidCents, target.currency)}）")
                 }
             }
 
@@ -185,20 +198,17 @@ object FinanceCrossSourceMerger {
                         target.isPaid = true
                         target.paidCents = maxOf(target.paidCents + event.amountCents, target.amountCents)
                         target.paidReason = "已还清"
+                        target.addTrail("${fmtTime(event.eventTime, zoneId)} 还款 ${formatMoney(event.amountCents, event.currency)} → 本期已还清")
                     } else {
-                        val impliedPaid = (target.amountCents - explicitRemaining).coerceAtLeast(0L)
-                        target.paidCents = maxOf(target.paidCents + event.amountCents, impliedPaid)
-                            .coerceAtMost((target.amountCents - explicitRemaining).coerceAtLeast(0L))
-                        // Ensure effective remaining matches bank's authoritative remainingCents
                         if (target.amountCents < explicitRemaining) {
                             target.amountCents = explicitRemaining + event.amountCents
                             target.paidCents = event.amountCents
                         } else {
                             target.paidCents = target.amountCents - explicitRemaining
                         }
+                        target.addTrail("${fmtTime(event.eventTime, zoneId)} 部分还款 ${formatMoney(event.amountCents, event.currency)}（仍剩 ${formatMoney(explicitRemaining, event.currency)}）")
                     }
                 } else {
-                    // FIFO accumulation across matching unpaid bills for multi-payment repayment
                     var pool = event.amountCents
                     for (bill in candidates) {
                         if (pool <= 0L) break
@@ -207,10 +217,14 @@ object FinanceCrossSourceMerger {
                         val applied = minOf(pool, needed)
                         bill.paidCents += applied
                         bill.repaymentCount++
+                        bill.lastRepaymentTime = maxOf(bill.lastRepaymentTime, event.eventTime)
                         pool -= applied
                         if (bill.paidCents >= bill.amountCents - 1L) {
                             bill.isPaid = true
                             bill.paidReason = if (bill.repaymentCount > 1) "多笔累计还清" else event.sourceLabel
+                            bill.addTrail("${fmtTime(event.eventTime, zoneId)} 还款 ${formatMoney(applied, event.currency)} → ${bill.paidReason}")
+                        } else {
+                            bill.addTrail("${fmtTime(event.eventTime, zoneId)} 还款 ${formatMoney(applied, event.currency)}（累计已还 ${formatMoney(bill.paidCents, bill.currency)}）")
                         }
                     }
                 }
@@ -240,9 +254,6 @@ object FinanceCrossSourceMerger {
 
         for (bill in targetBills) {
             val remaining = bill.remainingCents
-            // Conservative guard: full unpaid bills require >= 50 CNY;
-            // partially repaid bills (like Ningbo 6800 paid + 37.73 tail) allow exact match down to 1 CNY
-            // when remaining has non-round cents OR occurs near the partial repayment!
             val isPartialTail = bill.paidCents > 0L
             if (!isPartialTail && remaining < L3_MIN_AMOUNT_CENTS) continue
 
@@ -269,10 +280,13 @@ object FinanceCrossSourceMerger {
                 }
             }
             if (exactIdx != null) {
+                val matched = debits[exactIdx]
                 usedIndices += exactIdx
                 bill.isPaid = true
                 bill.paidCents = bill.amountCents
                 bill.paidReason = if (isPartialTail) "多笔累计+借记卡尾款核销" else "借记卡同额支取核销"
+                val cardHint = matched.cardLast4?.let { "尾号$it " }.orEmpty()
+                bill.addTrail("${fmtTime(matched.eventTime, zoneId)} 借记卡${cardHint}同额支取 ${formatMoney(remaining, bill.currency)} → ${bill.paidReason}")
                 continue
             }
 
@@ -298,11 +312,16 @@ object FinanceCrossSourceMerger {
                 }
             }
             if (matchedPair != null) {
+                val dA = debits[matchedPair.first]
+                val dB = debits[matchedPair.second]
                 usedIndices += matchedPair.first
                 usedIndices += matchedPair.second
                 bill.isPaid = true
                 bill.paidCents = bill.amountCents
                 bill.paidReason = "多笔同额支取核销"
+                bill.addTrail(
+                    "${fmtTime(dB.eventTime, zoneId)} 当日两笔借记卡支取 ${formatMoney(dA.amountCents, bill.currency)} + ${formatMoney(dB.amountCents, bill.currency)} → 多笔同额支取核销"
+                )
             }
         }
     }
@@ -386,7 +405,7 @@ object FinanceCrossSourceMerger {
     private fun combineSource(a: FinanceDataSource, b: FinanceDataSource): FinanceDataSource =
         if (a == b) a else FinanceDataSource.MERGED
 
-    private class MutableBill(initial: ParsedFinanceBill) {
+    private class MutableBill(initial: ParsedFinanceBill, zoneId: ZoneId) {
         val dedupKey: String = initial.dedupKey
         var sourceId: Long = initial.sourceId
         var sourceDate: Long = initial.sourceDate
@@ -406,11 +425,24 @@ object FinanceCrossSourceMerger {
         var rawSnippet: String = initial.rawSnippet
         var repaymentCount: Int = 0
         var lastRepaymentTime: Long = 0L
+        private val trailEntries = mutableListOf<String>()
+
+        init {
+            val amtText = if (initial.amountCents > 0L) formatMoney(initial.amountCents, initial.currency) else "待续费"
+            val dueHint = initial.dueDate?.let { "（到期日 $it）" }.orEmpty()
+            trailEntries += "${fmtTime(initial.sourceDate, zoneId)} 识别账单 $amtText$dueHint · 来源：${initial.source.label}"
+        }
+
+        fun addTrail(line: String) {
+            if (trailEntries.lastOrNull() != line) {
+                trailEntries += line
+            }
+        }
 
         val remainingCents: Long
             get() = if (isPaid) 0L else (amountCents - paidCents).coerceAtLeast(0L)
 
-        fun mergeFrom(incoming: ParsedFinanceBill) {
+        fun mergeFrom(incoming: ParsedFinanceBill, zoneId: ZoneId) {
             source = combineSource(source, incoming.source)
             cardLast4 = cardLast4 ?: incoming.cardLast4
             itemTitle = itemTitle ?: incoming.itemTitle
@@ -423,10 +455,17 @@ object FinanceCrossSourceMerger {
             }
             if (incoming.amountCents > 0L) {
                 if (incoming.isRemainingUpdateOnly && amountCents > incoming.amountCents) {
-                    // Bank sent an updated remaining-unpaid reminder (e.g. 6899.23 -> 6837.73)
                     val impliedPaid = amountCents - incoming.amountCents
                     paidCents = maxOf(paidCents, impliedPaid)
+                    addTrail(
+                        "${fmtTime(incoming.sourceDate, zoneId)} 更新未还余额 ${formatMoney(incoming.amountCents, currency)}（${incoming.source.label}）"
+                    )
                 } else {
+                    if (incoming.amountCents > amountCents) {
+                        addTrail(
+                            "${fmtTime(incoming.sourceDate, zoneId)} 合并完整账单 ${formatMoney(incoming.amountCents, currency)}（${incoming.source.label}）"
+                        )
+                    }
                     amountCents = maxOf(amountCents, incoming.amountCents)
                 }
             }
@@ -454,7 +493,8 @@ object FinanceCrossSourceMerger {
             isPaid = isPaid,
             paidCents = paidCents,
             paidReason = paidReason,
-            rawSnippet = rawSnippet
+            rawSnippet = rawSnippet,
+            reconcileTrail = trailEntries.joinToString("\n")
         )
     }
 }

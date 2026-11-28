@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.smartclock.domain.model.SmsBill
+import com.smartclock.domain.model.formatMoney
 import com.smartclock.ui.alarm.AlarmViewModel
 import com.smartclock.ui.component.BrandAction
 import com.smartclock.ui.component.EmptyState
@@ -72,19 +74,31 @@ private enum class CalendarViewMode(val label: String) {
 
 private val HolidayRestColor = Color(0xFF1B9E5A)
 private val HolidayWorkColor = Color(0xFFD9534F)
+private val BillDueBadgeColor = Color(0xFFD97706)
 
 @Composable
 fun ReminderCalendarScreen(
     selectedDate: LocalDate = LocalDate.now(),
     onSelectDate: (LocalDate) -> Unit = {},
     onEdit: (Long) -> Unit,
+    onOpenSmsFinance: () -> Unit = {},
     modifier: Modifier = Modifier,
     vm: AlarmViewModel = hiltViewModel()
 ) {
     val alarms by vm.alarms.collectAsStateWithLifecycle()
+    val unpaidBills by vm.unpaidBills.collectAsStateWithLifecycle()
     val today = remember { LocalDate.now() }
     var currentMonth by remember { mutableStateOf(YearMonth.from(selectedDate)) }
     var viewMode by remember { mutableStateOf(CalendarViewMode.MONTH) }
+
+    val billsByDate = remember(unpaidBills) {
+        unpaidBills
+            .filter { it.dueDate != null }
+            .groupBy { it.dueDate!! }
+    }
+    val selectedDayBills = remember(billsByDate, selectedDate) {
+        billsByDate[selectedDate].orEmpty()
+    }
 
     LaunchedEffect(selectedDate) {
         val selectedMonth = YearMonth.from(selectedDate)
@@ -262,6 +276,7 @@ fun ReminderCalendarScreen(
                         today = today,
                         selectedDate = selectedDate,
                         occurrenceByDate = occurrenceByDate,
+                        billsByDate = billsByDate,
                         dayMetaByDate = dayMetaByDate,
                         onSelectDate = onSelectDate
                     )
@@ -271,7 +286,9 @@ fun ReminderCalendarScreen(
                         selectedDate = selectedDate,
                         dayMeta = selectedDayMeta,
                         occurrences = selectedDayOccurrences,
-                        onEdit = onEdit
+                        dueBills = selectedDayBills,
+                        onEdit = onEdit,
+                        onOpenSmsFinance = onOpenSmsFinance
                     )
                 }
             }
@@ -282,6 +299,7 @@ fun ReminderCalendarScreen(
                         today = today,
                         selectedDate = selectedDate,
                         occurrenceByDate = occurrenceByDate,
+                        billsByDate = billsByDate,
                         dayMetaByDate = dayMetaByDate,
                         onSelectDate = onSelectDate,
                         onEdit = onEdit
@@ -295,7 +313,9 @@ fun ReminderCalendarScreen(
                         selectedDate = selectedDate,
                         dayMeta = selectedDayMeta,
                         occurrences = selectedDayOccurrences,
-                        onEdit = onEdit
+                        dueBills = selectedDayBills,
+                        onEdit = onEdit,
+                        onOpenSmsFinance = onOpenSmsFinance
                     )
                 }
             }
@@ -387,6 +407,7 @@ private fun MonthViewCard(
     today: LocalDate,
     selectedDate: LocalDate,
     occurrenceByDate: Map<LocalDate, List<CalendarOccurrence>>,
+    billsByDate: Map<LocalDate, List<SmsBill>>,
     dayMetaByDate: Map<LocalDate, CalendarDayMeta>,
     onSelectDate: (LocalDate) -> Unit
 ) {
@@ -418,6 +439,7 @@ private fun MonthViewCard(
                                 isToday = date == today,
                                 isSelected = date == selectedDate,
                                 count = date?.let { occurrenceByDate[it]?.size ?: 0 } ?: 0,
+                                billCount = date?.let { billsByDate[it]?.size ?: 0 } ?: 0,
                                 meta = date?.let { dayMetaByDate[it] },
                                 modifier = Modifier.weight(1f),
                                 onClick = { date?.let(onSelectDate) }
@@ -435,6 +457,7 @@ private fun WeekViewCard(
     today: LocalDate,
     selectedDate: LocalDate,
     occurrenceByDate: Map<LocalDate, List<CalendarOccurrence>>,
+    billsByDate: Map<LocalDate, List<SmsBill>>,
     dayMetaByDate: Map<LocalDate, CalendarDayMeta>,
     onSelectDate: (LocalDate) -> Unit,
     onEdit: (Long) -> Unit
@@ -463,6 +486,7 @@ private fun WeekViewCard(
                         isToday = day == today,
                         isSelected = day == selectedDate,
                         count = occurrenceByDate[day]?.size ?: 0,
+                        billCount = billsByDate[day]?.size ?: 0,
                         meta = dayMetaByDate[day],
                         modifier = Modifier.weight(1f),
                         onClick = { onSelectDate(day) }
@@ -506,7 +530,9 @@ private fun DayViewCard(
     selectedDate: LocalDate,
     dayMeta: CalendarDayMeta,
     occurrences: List<CalendarOccurrence>,
-    onEdit: (Long) -> Unit
+    dueBills: List<SmsBill>,
+    onEdit: (Long) -> Unit,
+    onOpenSmsFinance: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -521,13 +547,24 @@ private fun DayViewCard(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "${dayMeta.fullLunarDate} · 当天提醒 ${occurrences.size} 条",
+                text = buildString {
+                    append("${dayMeta.fullLunarDate} · 提醒 ${occurrences.size} 条")
+                    if (dueBills.isNotEmpty()) append(" · 到期账单 ${dueBills.size} 笔")
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp)
             )
 
-            if (occurrences.isEmpty()) {
+            if (dueBills.isNotEmpty()) {
+                CalendarDueBillsBlock(
+                    dueBills = dueBills,
+                    onOpenSmsFinance = onOpenSmsFinance,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+            }
+
+            if (occurrences.isEmpty() && dueBills.isEmpty()) {
                 EmptyState(
                     text = "这一天很轻松，没有安排提醒哦",
                     icon = Icons.Default.CalendarToday,
@@ -535,7 +572,7 @@ private fun DayViewCard(
                         .fillMaxWidth()
                         .padding(top = 24.dp)
                 )
-            } else {
+            } else if (occurrences.isNotEmpty()) {
                 Column(modifier = Modifier.padding(top = 14.dp)) {
                     occurrences.forEach { occurrence ->
                         OccurrenceCard(occurrence = occurrence, onEdit = onEdit)
@@ -551,7 +588,9 @@ private fun SelectedDayCard(
     selectedDate: LocalDate,
     dayMeta: CalendarDayMeta,
     occurrences: List<CalendarOccurrence>,
-    onEdit: (Long) -> Unit
+    dueBills: List<SmsBill>,
+    onEdit: (Long) -> Unit,
+    onOpenSmsFinance: () -> Unit
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -590,7 +629,10 @@ private fun SelectedDayCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${dayMeta.fullLunarDate} · 当天提醒 ${occurrences.size} 条",
+                        text = buildString {
+                            append("${dayMeta.fullLunarDate} · 提醒 ${occurrences.size} 条")
+                            if (dueBills.isNotEmpty()) append(" · 到期账单 ${dueBills.size} 笔")
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp)
@@ -598,7 +640,15 @@ private fun SelectedDayCard(
                 }
             }
 
-            if (occurrences.isEmpty()) {
+            if (dueBills.isNotEmpty()) {
+                CalendarDueBillsBlock(
+                    dueBills = dueBills,
+                    onOpenSmsFinance = onOpenSmsFinance,
+                    modifier = Modifier.padding(top = 12.dp)
+                )
+            }
+
+            if (occurrences.isEmpty() && dueBills.isEmpty()) {
                 EmptyState(
                     text = "这一天很轻松\n点击右下角 + 可直接为当天建提醒",
                     icon = Icons.Default.CalendarMonth,
@@ -606,11 +656,73 @@ private fun SelectedDayCard(
                         .fillMaxWidth()
                         .padding(top = 22.dp, bottom = 8.dp)
                 )
-            } else {
+            } else if (occurrences.isNotEmpty()) {
                 Column(modifier = Modifier.padding(top = 14.dp)) {
                     occurrences.forEach { occurrence ->
                         OccurrenceCard(occurrence = occurrence, onEdit = onEdit)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalendarDueBillsBlock(
+    dueBills: List<SmsBill>,
+    onOpenSmsFinance: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenSmsFinance),
+        shape = RoundedCornerShape(14.dp),
+        color = BillDueBadgeColor.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, BillDueBadgeColor.copy(alpha = 0.28f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "当日到期账单（${dueBills.size} 笔）",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = BillDueBadgeColor
+                )
+                Text(
+                    text = "去账单页 ›",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = BillDueBadgeColor
+                )
+            }
+            dueBills.forEach { bill ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${bill.category.label} · ${bill.displayTitle}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (bill.effectiveDueCents > 0L) formatMoney(bill.effectiveDueCents, bill.currency) else "待续费",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
         }
@@ -643,6 +755,7 @@ private fun CalendarCell(
     isToday: Boolean,
     isSelected: Boolean,
     count: Int,
+    billCount: Int,
     meta: CalendarDayMeta?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -686,6 +799,18 @@ private fun CalendarCell(
             .padding(vertical = 4.dp, horizontal = 2.dp)
     ) {
         if (date != null) {
+            if (billCount > 0) {
+                Text(
+                    text = "账",
+                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else BillDueBadgeColor,
+                    fontSize = 8.sp,
+                    lineHeight = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 2.dp)
+                )
+            }
             val badge = meta?.holidayBadge
             if (badge != null) {
                 val badgeColor = when {
