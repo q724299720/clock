@@ -3,6 +3,7 @@ package com.smartclock.data.repository
 import com.smartclock.data.local.AlarmDao
 import com.smartclock.data.local.AlarmEntity
 import com.smartclock.data.local.CountdownRuntimeStore
+import com.smartclock.data.local.SmsFinanceDao
 import com.smartclock.data.local.TransactionRunner
 import com.smartclock.data.local.toDomain
 import com.smartclock.data.local.toEntity
@@ -50,6 +51,7 @@ class AlarmRepository internal constructor(
         alarmLogRepository: AlarmLogRepository,
         occurrenceRepository: AlarmOccurrenceRepository,
         countdownStore: CountdownRuntimeStore,
+        smsFinanceDao: SmsFinanceDao,
         syncStateStore: SyncStateStore,
         transactionRunner: TransactionRunner
     ) : this(
@@ -66,6 +68,7 @@ class AlarmRepository internal constructor(
                 alarmLogRepository.remapAlarmReferences(oldAlarmId, newAlarmId)
                 occurrenceRepository.remapAlarmReferences(oldAlarmId, newAlarmId)
                 countdownStore.remapAlarmId(oldAlarmId, newAlarmId)
+                smsFinanceDao.remapLinkedAlarmId(oldAlarmId, newAlarmId)
             }
 
             override suspend fun cancelPendingOccurrences(alarmId: Long) {

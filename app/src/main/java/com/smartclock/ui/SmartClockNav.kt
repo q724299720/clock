@@ -12,6 +12,7 @@ import com.smartclock.domain.model.AlarmType
 import com.smartclock.ui.alarm.AlarmSaveMode
 import com.smartclock.ui.alarm.AlarmEditScreen
 import com.smartclock.ui.auth.AuthScreen
+import com.smartclock.ui.finance.SmsFinanceScreen
 import com.smartclock.ui.home.HomeScreen
 import com.smartclock.ui.home.reminder.DeletedRemindersScreen
 import com.smartclock.ui.settings.PermissionGuideScreen
@@ -26,6 +27,7 @@ object Routes {
     const val SETTINGS = "settings"
     const val SYNC_CENTER = "sync-center"
     const val DELETED_REMINDERS = "deleted-reminders"
+    const val SMS_FINANCE = "sms-finance"
 
     fun edit(
         type: AlarmType,
@@ -104,7 +106,8 @@ fun SmartClockNav(
                     }
                 },
                 onOpenSyncCenter = { nav.navigate(Routes.SYNC_CENTER) },
-                onOpenDeletedReminders = { nav.navigate(Routes.DELETED_REMINDERS) }
+                onOpenDeletedReminders = { nav.navigate(Routes.DELETED_REMINDERS) },
+                onOpenSmsFinance = { nav.navigate(Routes.SMS_FINANCE) }
             )
         }
 
@@ -154,7 +157,8 @@ fun SmartClockNav(
                         popUpTo(Routes.HOME) { inclusive = true }
                     }
                 },
-                onOpenSyncCenter = { nav.navigate(Routes.SYNC_CENTER) }
+                onOpenSyncCenter = { nav.navigate(Routes.SYNC_CENTER) },
+                onOpenSmsFinance = { nav.navigate(Routes.SMS_FINANCE) }
             )
         }
 
@@ -167,6 +171,13 @@ fun SmartClockNav(
 
         composable(Routes.DELETED_REMINDERS) {
             DeletedRemindersScreen(onBack = { nav.popBackStack() })
+        }
+
+        composable(Routes.SMS_FINANCE) {
+            SmsFinanceScreen(
+                onBack = { nav.popBackStack() },
+                onOpenAlarm = { alarmId -> nav.navigate(Routes.editExisting(alarmId)) }
+            )
         }
     }
 }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Message
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ChevronRight
@@ -83,6 +84,7 @@ fun SettingsScreen(
     onLogin: () -> Unit,
     onModeChanged: () -> Unit,
     onOpenSyncCenter: () -> Unit,
+    onOpenSmsFinance: () -> Unit = {},
     vm: SettingsViewModel = hiltViewModel()
 ) {
     Scaffold(
@@ -106,6 +108,7 @@ fun SettingsScreen(
             onLogin = onLogin,
             onModeChanged = onModeChanged,
             onOpenSyncCenter = onOpenSyncCenter,
+            onOpenSmsFinance = onOpenSmsFinance,
             vm = vm
         )
     }
@@ -117,6 +120,7 @@ fun SettingsPanel(
     onLogin: () -> Unit,
     onModeChanged: () -> Unit,
     onOpenSyncCenter: () -> Unit,
+    onOpenSmsFinance: () -> Unit = {},
     vm: SettingsViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -223,6 +227,14 @@ fun SettingsPanel(
                 icon = Icons.Default.Security,
                 title = "同步状态中心",
                 onClick = onOpenSyncCenter
+            )
+        }
+
+        item {
+            ActionRowCard(
+                icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                title = "短信账单与消费统计",
+                onClick = onOpenSmsFinance
             )
         }
 

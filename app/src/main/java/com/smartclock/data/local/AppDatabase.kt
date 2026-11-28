@@ -4,8 +4,15 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 
 @Database(
-    entities = [AlarmEntity::class, AlarmLogEntity::class, AlarmOccurrenceEntity::class, DeletedAlarmEntity::class],
-    version = 5,
+    entities = [
+        AlarmEntity::class,
+        AlarmLogEntity::class,
+        AlarmOccurrenceEntity::class,
+        DeletedAlarmEntity::class,
+        SmsBillEntity::class,
+        SmsTransactionEntity::class
+    ],
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -13,6 +20,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun alarmLogDao(): AlarmLogDao
     abstract fun alarmOccurrenceDao(): AlarmOccurrenceDao
     abstract fun deletedAlarmDao(): DeletedAlarmDao
+    abstract fun smsFinanceDao(): SmsFinanceDao
 
     companion object {
         const val NAME = "smartclock.db"

@@ -63,7 +63,8 @@ fun HomeScreen(
     onLogin: () -> Unit,
     onModeChanged: () -> Unit,
     onOpenSyncCenter: () -> Unit,
-    onOpenDeletedReminders: () -> Unit
+    onOpenDeletedReminders: () -> Unit,
+    onOpenSmsFinance: () -> Unit
 ) {
     var section by rememberSaveable { mutableStateOf(HomeSection.REMINDERS) }
     var quickAddExpanded by rememberSaveable { mutableStateOf(false) }
@@ -171,6 +172,7 @@ fun HomeScreen(
                 onEdit = onEditReminder,
                 onEditNext = onEditNextReminder,
                 onOpenDeleted = onOpenDeletedReminders,
+                onOpenSmsFinance = onOpenSmsFinance,
                 onAddCountdown = { onAddReminder(AlarmType.COUNTDOWN, null) }
             )
 
@@ -190,7 +192,8 @@ fun HomeScreen(
                 modifier = Modifier.padding(padding),
                 onLogin = onLogin,
                 onModeChanged = onModeChanged,
-                onOpenSyncCenter = onOpenSyncCenter
+                onOpenSyncCenter = onOpenSyncCenter,
+                onOpenSmsFinance = onOpenSmsFinance
             )
         }
     }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -150,6 +151,7 @@ fun ReminderInboxScreen(
     onEdit: (Long) -> Unit,
     onEditNext: (Long) -> Unit,
     onOpenDeleted: () -> Unit,
+    onOpenSmsFinance: () -> Unit,
     onAddCountdown: () -> Unit,
     modifier: Modifier = Modifier,
     vm: AlarmViewModel = hiltViewModel()
@@ -294,6 +296,7 @@ fun ReminderInboxScreen(
             ReminderHeader(
                 enabledCount = enabledCount,
                 searchVisible = searchVisible,
+                onOpenSmsFinance = onOpenSmsFinance,
                 onOpenQuickCreate = { showQuickSheet = true },
                 onToggleSearch = {
                     searchVisible = !searchVisible
@@ -528,6 +531,7 @@ fun ReminderInboxScreen(
 private fun ReminderHeader(
     enabledCount: Int,
     searchVisible: Boolean,
+    onOpenSmsFinance: () -> Unit,
     onOpenQuickCreate: () -> Unit,
     onToggleSearch: () -> Unit,
     onOpenTypeFilter: () -> Unit,
@@ -537,59 +541,91 @@ private fun ReminderHeader(
     onOpenDeleted: () -> Unit,
     onToggleSelectionMode: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 text = "提醒",
                 style = MaterialTheme.typography.headlineLarge.copy(fontSize = 32.sp, lineHeight = 36.sp),
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
             )
-            Text(
-                text = "已启用 $enabledCount 条提醒",
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-            IconButton(onClick = onOpenQuickCreate) {
-                Icon(
-                    imageVector = Icons.Default.Bolt,
-                    contentDescription = "一句话速建",
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-            IconButton(onClick = onToggleSearch) {
-                Icon(
-                    imageVector = if (searchVisible) Icons.Default.Close else Icons.Default.Search,
-                    contentDescription = if (searchVisible) "关闭搜索" else "搜索"
-                )
-            }
-            IconButton(onClick = onOpenTypeFilter) {
-                Icon(Icons.Default.Tune, contentDescription = "类型筛选")
-            }
-            Box {
-                IconButton(onClick = onShowMoreMenu) {
-                    Icon(Icons.Default.MoreVert, contentDescription = "更多")
-                }
-                DropdownMenu(
-                    expanded = showMoreMenu,
-                    onDismissRequest = onDismissMoreMenu
+            Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                IconButton(
+                    onClick = onOpenSmsFinance,
+                    modifier = Modifier.size(42.dp)
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("批量选择") },
-                        onClick = onToggleSelectionMode
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                        contentDescription = "账单与消费",
+                        tint = MaterialTheme.colorScheme.primary
                     )
-                    DropdownMenuItem(
-                        text = { Text("最近删除") },
-                        onClick = onOpenDeleted
+                }
+                IconButton(
+                    onClick = onOpenQuickCreate,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = "一句话速建",
+                        tint = MaterialTheme.colorScheme.primary
                     )
+                }
+                IconButton(
+                    onClick = onToggleSearch,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(
+                        imageVector = if (searchVisible) Icons.Default.Close else Icons.Default.Search,
+                        contentDescription = if (searchVisible) "关闭搜索" else "搜索"
+                    )
+                }
+                IconButton(
+                    onClick = onOpenTypeFilter,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(Icons.Default.Tune, contentDescription = "类型筛选")
+                }
+                Box {
+                    IconButton(
+                        onClick = onShowMoreMenu,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "更多")
+                    }
+                    DropdownMenu(
+                        expanded = showMoreMenu,
+                        onDismissRequest = onDismissMoreMenu
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("短信账单与消费") },
+                            onClick = {
+                                onDismissMoreMenu()
+                                onOpenSmsFinance()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("批量选择") },
+                            onClick = onToggleSelectionMode
+                        )
+                        DropdownMenuItem(
+                            text = { Text("最近删除") },
+                            onClick = onOpenDeleted
+                        )
+                    }
                 }
             }
         }
+        Text(
+            text = "已启用 $enabledCount 条提醒",
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp)
+        )
     }
 }
 

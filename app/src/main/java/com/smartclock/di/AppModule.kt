@@ -11,6 +11,8 @@ import com.smartclock.data.local.DatabaseBackupUtil
 import com.smartclock.data.local.DatabaseMigrations
 import com.smartclock.data.local.RoomTransactionRunner
 import com.smartclock.data.local.SessionStore
+import com.smartclock.data.local.SmsFinanceDao
+import com.smartclock.data.local.SmsFinanceMetaStore
 import com.smartclock.data.local.TransactionRunner
 import com.smartclock.service.AndroidPhoneAlertController
 import com.smartclock.service.PhoneAlertController
@@ -34,7 +36,8 @@ object AppModule {
                 DatabaseMigrations.MIGRATION_1_2,
                 DatabaseMigrations.MIGRATION_2_3,
                 DatabaseMigrations.MIGRATION_3_4,
-                DatabaseMigrations.MIGRATION_4_5
+                DatabaseMigrations.MIGRATION_4_5,
+                DatabaseMigrations.MIGRATION_5_6
             )
             .build()
     }
@@ -50,6 +53,14 @@ object AppModule {
 
     @Provides
     fun provideDeletedAlarmDao(db: AppDatabase): DeletedAlarmDao = db.deletedAlarmDao()
+
+    @Provides
+    fun provideSmsFinanceDao(db: AppDatabase): SmsFinanceDao = db.smsFinanceDao()
+
+    @Provides
+    @Singleton
+    fun provideSmsFinanceMetaStore(@ApplicationContext context: Context): SmsFinanceMetaStore =
+        SmsFinanceMetaStore(context)
 
     @Provides
     @Singleton

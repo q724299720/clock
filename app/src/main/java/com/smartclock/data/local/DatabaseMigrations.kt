@@ -135,4 +135,76 @@ object DatabaseMigrations {
             )
         }
     }
+
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS sms_bills (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    dedupKey TEXT NOT NULL,
+                    smsId INTEGER NOT NULL,
+                    smsDate INTEGER NOT NULL,
+                    category TEXT NOT NULL,
+                    institution TEXT NOT NULL,
+                    cardLast4 TEXT,
+                    amountCents INTEGER NOT NULL,
+                    minPayCents INTEGER,
+                    dueDateEpochDay INTEGER,
+                    billMonth TEXT NOT NULL,
+                    isPaid INTEGER NOT NULL,
+                    linkedAlarmId INTEGER,
+                    rawSnippet TEXT NOT NULL,
+                    updatedAt INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS index_sms_bills_dedupKey
+                ON sms_bills(dedupKey)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE INDEX IF NOT EXISTS index_sms_bills_isPaid_dueDateEpochDay
+                ON sms_bills(isPaid, dueDateEpochDay)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS sms_transactions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    dedupKey TEXT NOT NULL,
+                    smsId INTEGER NOT NULL,
+                    bankName TEXT NOT NULL,
+                    cardLast4 TEXT,
+                    amountCents INTEGER NOT NULL,
+                    txTime INTEGER NOT NULL,
+                    txMonth TEXT NOT NULL,
+                    txType TEXT NOT NULL,
+                    summary TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS index_sms_transactions_dedupKey
+                ON sms_transactions(dedupKey)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE INDEX IF NOT EXISTS index_sms_transactions_txType_txMonth
+                ON sms_transactions(txType, txMonth)
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE INDEX IF NOT EXISTS index_sms_transactions_bankName_txMonth
+                ON sms_transactions(bankName, txMonth)
+                """.trimIndent()
+            )
+        }
+    }
 }
