@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -168,6 +169,7 @@ fun ReminderInboxScreen(
     var revealedAlarmId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pastSectionExpanded by rememberSaveable { mutableStateOf(false) }
     var showClearPastDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickSheet by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val now by produceState(
         initialValue = System.currentTimeMillis(),
@@ -292,6 +294,7 @@ fun ReminderInboxScreen(
             ReminderHeader(
                 enabledCount = enabledCount,
                 searchVisible = searchVisible,
+                onOpenQuickCreate = { showQuickSheet = true },
                 onToggleSearch = {
                     searchVisible = !searchVisible
                     if (!searchVisible) searchQuery = ""
@@ -499,6 +502,16 @@ fun ReminderInboxScreen(
         )
     }
 
+    if (showQuickSheet) {
+        QuickReminderSheet(
+            onDismiss = { showQuickSheet = false },
+            onConfirm = { parsed ->
+                showQuickSheet = false
+                vm.saveQuick(parsed.alarm, parsed.summary)
+            }
+        )
+    }
+
     if (showTypeSheet) {
         TypeFilterSheet(
             selected = typeFilter,
@@ -515,6 +528,7 @@ fun ReminderInboxScreen(
 private fun ReminderHeader(
     enabledCount: Int,
     searchVisible: Boolean,
+    onOpenQuickCreate: () -> Unit,
     onToggleSearch: () -> Unit,
     onOpenTypeFilter: () -> Unit,
     showMoreMenu: Boolean,
@@ -540,7 +554,14 @@ private fun ReminderHeader(
                 modifier = Modifier.padding(top = 4.dp)
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+            IconButton(onClick = onOpenQuickCreate) {
+                Icon(
+                    imageVector = Icons.Default.Bolt,
+                    contentDescription = "一句话速建",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
             IconButton(onClick = onToggleSearch) {
                 Icon(
                     imageVector = if (searchVisible) Icons.Default.Close else Icons.Default.Search,

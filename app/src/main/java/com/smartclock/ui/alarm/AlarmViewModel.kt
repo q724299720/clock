@@ -94,6 +94,18 @@ class AlarmViewModel @Inject constructor(
         submitSave { saveInternal(alarmsToCreate, AlarmSaveMode.NORMAL) }
     }
 
+    fun saveQuick(alarm: Alarm, summary: String) {
+        viewModelScope.launch {
+            runCatching {
+                saveInternal(listOf(alarm), AlarmSaveMode.NORMAL)
+            }.onSuccess {
+                _events.emit(AlarmUiEvent.Message("已创建：$summary"))
+            }.onFailure {
+                _events.emit(AlarmUiEvent.Message("创建失败，请重试"))
+            }
+        }
+    }
+
     fun resetSaveState() {
         _saveState.value = AlarmSaveState.Idle
     }

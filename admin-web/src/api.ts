@@ -237,6 +237,41 @@ export async function fetchAlarms(q: string, paging: PageParams, userId?: number
   return normalizePageResponse<any>(payload, paging);
 }
 
+export type AlarmMutationPayload = {
+  userId?: number;
+  type: number;
+  title: string;
+  note?: string | null;
+  triggerTime?: string | null;
+  durationSec?: number | null;
+  repeatWeekdays?: number;
+  repeatMonthDays?: number;
+  anniversaryCalendar?: number;
+  advanceNotifyDays?: string | null;
+  vibrate?: boolean;
+  volumeFade?: boolean;
+  snoozeMinutes?: number;
+  enabled?: boolean;
+  scheduleMode?: number;
+  alertPolicy?: number;
+  intervalMonths?: number;
+  intervalYears?: number;
+};
+
+export async function createAlarm(payload: AlarmMutationPayload) {
+  return request<any>("/api/v1/admin/alarms", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function updateAlarm(id: number, payload: Partial<AlarmMutationPayload>) {
+  return request<any>(`/api/v1/admin/alarms/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload)
+  });
+}
+
 export async function deleteAlarm(id: number) {
   return request(`/api/v1/admin/alarms/${id}`, { method: "DELETE" });
 }

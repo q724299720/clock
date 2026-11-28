@@ -93,6 +93,7 @@ try {
         (int) ($req->query['page'] ?? 1),
         (int) ($req->query['pageSize'] ?? ($req->query['limit'] ?? 20))
     ), 'ADMIN');
+    $router->add('POST', '/api/v1/admin/alarms', static fn (Request $req, $ctx) => $adminService->createAlarm($ctx->userId, $req->json(), $req->clientIp), 'ADMIN');
     $router->add('GET', '/api/v1/admin/alarms/{id}', static fn (Request $req, $ctx, string $id) => $adminService->getAlarm((int) $id), 'ADMIN');
     $router->add('PATCH', '/api/v1/admin/alarms/{id}', static fn (Request $req, $ctx, string $id) => $adminService->updateAlarm($ctx->userId, (int) $id, $req->json(), $req->clientIp), 'ADMIN');
     $router->add('DELETE', '/api/v1/admin/alarms/{id}', static fn (Request $req, $ctx, string $id) => $adminService->softDeleteAlarm($ctx->userId, (int) $id, $req->clientIp), 'ADMIN');
