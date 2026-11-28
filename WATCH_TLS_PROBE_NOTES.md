@@ -1,9 +1,9 @@
-# GT5 HTTP/TLS Probe Notes
+# Wearable Watch HTTP/TLS Probe Notes
 
 Purpose:
 
-- expose a plain HTTP endpoint for GT5 probe traffic
-- compare GT5 behavior across:
+- expose a plain HTTP endpoint for wearable probe traffic
+- compare wearable behavior across:
   - public HTTPS
   - app HTTPS
   - app HTTP
@@ -12,8 +12,8 @@ Purpose:
 
 The watch probe expects:
 
-- `https://clock.qiuxinmin.cn/actuator/health`
-- `http://clock.qiuxinmin.cn/watch-health`
+- `https://your-domain.example.com/actuator/health`
+- `http://your-domain.example.com/watch-health`
 
 The plain HTTP endpoint must **not** redirect to HTTPS.
 
@@ -40,4 +40,4 @@ That location should be served directly and must not return a 301/302 to HTTPS.
 - app HTTPS fail
 - app HTTP OK
 
-This pattern means GT5 can reach the domain, but fails on the app site's TLS or certificate chain.
+This pattern means the wearable can reach the domain, but fails on the app site's TLS or certificate chain.

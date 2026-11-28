@@ -2,7 +2,7 @@
 
 > 项目代号：SmartClock
 > 配套文档：[闹钟App策划方案.md](闹钟App策划方案.md)
-> 目标设备：HUAWEI Mate 50 / HarmonyOS 4.2（兼容 Android，minSdk 26 / targetSdk 31）
+> 目标设备：主流 Android / 兼容生态设备（兼容 Android，minSdk 26 / targetSdk 31）
 > 技术栈：Kotlin + Jetpack Compose + MVVM + Room + MySQL(JDBC 直连)
 > 构建方式：**GitHub 托管 + GitHub Actions 云端编译，产出签名 Release APK**
 > 文档版本：v1.1
@@ -35,7 +35,7 @@
 ### 0.1 本地环境
 - [ ] 安装 Android Studio Hedgehog+（或 DevEco Studio 兼容模式）
 - [ ] 配置 JDK 17、Gradle 8.x、Android Gradle Plugin 8.x
-- [ ] HUAWEI Mate 50 开启「开发者模式 + USB 调试」，连接真机
+- [ ] 目标测试机 开启「开发者模式 + USB 调试」，连接真机
 - [ ] 准备 MySQL 8.0 测试实例（本地 Docker 或云 RDS），开启 SSL
 - [ ] 建库 `smartclock`，导入策划方案第六章的 4 张表 DDL
 - [ ] 创建业务专用 MySQL 账号（仅 4 表 DML 权限）
@@ -83,7 +83,7 @@ key.properties
 > 转 Base64 存 Secret：`base64 -w0 keystore.jks`（Windows 用 `certutil -encode`）
 
 ### 关键产物
-- 可运行的「Hello World」APK 部署到 Mate 50
+- 可运行的「Hello World」APK 部署到 测试真机
 - GitHub 私有仓库 + `.gitignore` + 配置模板就绪
 - 7 个 Secrets 配置完成
 - MySQL 测试库可用客户端 SSL 连接
@@ -98,7 +98,7 @@ key.properties
 > **本步骤为开发第一步**。先确定全部界面与交互，产出高保真原型 + Compose 组件清单，后续编码直接对照实现。
 
 ### 1.1 设计目标
-- 适配 Mate 50（2700×1224，曲面屏左右留 16dp 安全边距）
+- 适配 主流高分曲面屏机型（左右留 16dp 安全边距）
 - Material 3 + 华为视觉融合，主色 `#007DFF`，圆角 16dp
 - 支持深色模式、动态字体
 
@@ -368,7 +368,7 @@ implementation("cn.6tail:lunar:1.6.13")
 - [ ] 铃声 + 振动 + 渐强；关闭/稍后(5/10/30分)
 - [ ] 未授权悬浮窗 → 降级高优先级通知
 
-### 6.3 Mate 50 省电适配（方案 8.1）
+### 6.3 测试真机 省电适配（方案 8.1）
 - [ ] 引导页：自启动、电池白名单、悬浮窗、锁屏通知
 - [ ] 设置页「权限自检」一键跳转系统设置
 
@@ -417,7 +417,7 @@ P1 功能可用；统计页能读 `alarm_logs` 展示数据。
 | 场景 | 重启后、被清理后、飞行模式、改系统时间、断网补同步 |
 | 安全 | SQL 注入、连接泄漏、越权查询 |
 | 极限 | 单用户 500 条闹钟、连续 30 天后台 |
-| 兼容 | Mate 50 / Pro / RS、不同 HarmonyOS 小版本 |
+| 兼容 | 主流 Android / 兼容生态机型、不同 HarmonyOS 小版本 |
 | 网络 | 弱网、丢包、DNS 异常重试 |
 
 ### 验收标准
