@@ -22,14 +22,16 @@ data class SmsParseOutcome(
     val bill: ParsedFinanceBill? = null,
     val billSummaryTx: ParsedFinanceTx? = null,
     val spendTx: ParsedFinanceTx? = null,
-    val repayment: ParsedRepaymentEvent? = null
+    val repayment: ParsedRepaymentEvent? = null,
+    val incomingCredit: ParsedIncomingCredit? = null
 )
 
 data class SmsBatchParseResult(
     val bills: List<ParsedFinanceBill>,
     val transactions: List<ParsedFinanceTx>,
     val repayments: List<ParsedRepaymentEvent>,
-    val scannedCount: Int
+    val scannedCount: Int,
+    val incomingCredits: List<ParsedIncomingCredit> = emptyList()
 )
 
 object SmsFinanceParser {
@@ -40,8 +42,13 @@ object SmsFinanceParser {
         "服务提醒", "账单通知", "到期提醒", "扣款提醒", "话费提醒", "余额不足提醒"
     )
 
-    private val HARD_NOISE_KEYWORDS = listOf(
+    private val ABSOLUTE_NOISE_KEYWORDS = listOf(
         "验证码", "动态码", "校验码", "动态密码", "切勿泄露",
+        "交易失败", "未成功", "扣款失败", "支付失败", "消费失败",
+        "已撤销", "撤消", "退货", "退款", "冲正", "入账退回"
+    )
+
+    private val PROMO_NOISE_KEYWORDS = listOf(
         "退订", "回T", "回TD", "回N", "拒收请回复", "拒收回复",
         "乐刷", "合利宝", "盛付通", "招财进宝", "支付通", "联动优势", "金大宝", "拉卡拉", "瑞银信",
         "刷卡机", "POS", "费率低至", "办理信用卡", "预审批",
@@ -49,9 +56,7 @@ object SmsFinanceParser {
         "单笔消费满", "消费满", "满减", "立减", "抽红包", "赢好礼", "领券",
         "临时额度", "固定额度", "可调至", "调额", "提额",
         "积分即将", "积分兑换", "积分过期", "特邀您", "诚邀您",
-        "系统升级", "停水通知", "计划停电", "停气通知", "温馨提示：我行将于",
-        "交易失败", "未成功", "扣款失败", "支付失败", "消费失败",
-        "已撤销", "撤消", "退货", "退款", "冲正", "入账退回"
+        "系统升级", "停水通知", "计划停电", "停气通知", "温馨提示：我行将于"
     )
 
     private val DEBIT_ONLY_KEYWORDS = listOf(
@@ -140,6 +145,7 @@ object SmsFinanceParser {
 
     private val DEBIT_NON_SPEND_KEYWORDS = listOf(
         "信用卡", "账单", "到期还款日", "最后还款日", "还款日",
+        "向您尾号", "向您账户", "向您卡", "完成转存交易",
         "短信通知服务费", "短信服务费", "账户管理费", "年费",
         "自动收利息", "自动扣收利息", "贷款自动扣款", "还贷", "借款合同",
         "收入", "转入", "工资", "代发", "存入", "结息", "利息入账", "分红", "报销",
@@ -149,12 +155,16 @@ object SmsFinanceParser {
 
     private val DEBIT_TRANSFER_KEYWORDS = listOf(
         "转支交易", "跨行转账", "行内转账", "转账支出", "转账交易",
-        "手机银行支取", "网银转出", "跨行汇款", "汇款", "转出"
+        "手机银行支取", "跨行支付", "网银转出", "跨行汇款", "汇款", "转出"
     )
 
     private val DEBIT_CONSUMER_CHANNEL_KEYWORDS = listOf(
         "支付宝", "微信", "财付通", "快捷支付", "网上支付", "POS",
-        "消费", "云闪付", "美团", "京东", "扫码", "缴费", "ETC", "跨行支付"
+        "消费", "云闪付", "美团", "京东", "扫码", "缴费", "ETC"
+    )
+
+    private val INCOMING_CREDIT_REGEX = Regex(
+        "(?:向您尾号\\d{4}账户|向您账户\\d{4}|您尾号\\d{4}账户[^。\\n]{0,20}?(?:转入|收入|转存))[^0-9\\n]{0,24}?(?:完成(?:转账|转存)交易)?(?:人民币|RMB|￥|¥)?\\s*\\+?([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
     )
 
     private val DEBIT_PAREN_MERCHANT_REGEX = Regex("(?:支出|消费|支付)\\(([^()]{2,20})\\)")
@@ -187,6 +197,7 @@ object SmsFinanceParser {
         val bills = mutableListOf<ParsedFinanceBill>()
         val txs = mutableListOf<ParsedFinanceTx>()
         val repayments = mutableListOf<ParsedRepaymentEvent>()
+        val incomingCredits = mutableListOf<ParsedIncomingCredit>()
 
         for (sms in messages.sortedBy { it.dateMillis }) {
             val outcome = parseSingle(sms, zoneId)
@@ -194,13 +205,15 @@ object SmsFinanceParser {
             outcome.billSummaryTx?.let { txs += it }
             outcome.spendTx?.let { txs += it }
             outcome.repayment?.let { repayments += it }
+            outcome.incomingCredit?.let { incomingCredits += it }
         }
 
         return SmsBatchParseResult(
             bills = bills,
             transactions = txs,
             repayments = repayments,
-            scannedCount = messages.size
+            scannedCount = messages.size,
+            incomingCredits = incomingCredits
         )
     }
 
@@ -216,13 +229,15 @@ object SmsFinanceParser {
             smsBills = raw.bills,
             smsTransactions = raw.transactions,
             smsRepayments = raw.repayments,
+            smsIncomingCredits = raw.incomingCredits,
             zoneId = zoneId
         )
         return SmsBatchParseResult(
             bills = merged.bills,
             transactions = merged.transactions,
             repayments = raw.repayments,
-            scannedCount = raw.scannedCount
+            scannedCount = raw.scannedCount,
+            incomingCredits = raw.incomingCredits
         )
     }
 
@@ -305,6 +320,22 @@ object SmsFinanceParser {
                     sourceLabel = "已充值/缴费核销"
                 )
             )
+        }
+
+        // 4b. Incoming bank account transfer / credit (used strictly to cancel paired own-account self-transfers)
+        if (isBankInstitution(institution) && !body.contains("信用卡") && !body.contains("交易人民币-") &&
+            (body.contains("向您尾号") || body.contains("向您账户") || body.contains("完成转存交易") || body.contains("转入"))
+        ) {
+            val amt = INCOMING_CREDIT_REGEX.find(body)?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
+            if (amt != null && amt > 0L) {
+                return SmsParseOutcome(
+                    incomingCredit = ParsedIncomingCredit(
+                        amountCents = amt,
+                        eventTime = sms.dateMillis,
+                        cardLast4 = cardLast4
+                    )
+                )
+            }
         }
 
         // 5. Debit card / bank account outflow:
@@ -542,18 +573,25 @@ object SmsFinanceParser {
     }
 
     private fun isNoise(body: String): Boolean {
-        if (HARD_NOISE_KEYWORDS.any { body.contains(it, ignoreCase = true) }) {
+        if (ABSOLUTE_NOISE_KEYWORDS.any { body.contains(it, ignoreCase = true) }) {
             return true
         }
-        // Real bill with both 本期账单 + 还款日 (like CITIC Huawei Card) must NOT be filtered as promo
-        val isRealBill = body.contains("本期账单") &&
-            (body.contains("最后还款日") || body.contains("到期还款日") || body.contains("还款日"))
-        if (!isRealBill && (body.contains("办理分期") || body.contains("账单分期") || body.contains("专享分期") || body.contains("消费延期")) &&
+        // Genuine credit card bills (e.g. CITIC Huawei Card) often append installment promo / unsubscribe footers;
+        // never let promo/unsubscribe footers kill a real statement with 本期账单 + 还款日 + amount!
+        val isRealBill = (body.contains("本期账单") || body.contains("月账单")) &&
+            (body.contains("最后还款日") || body.contains("到期还款日") || body.contains("还款日")) &&
+            (body.contains("元") || body.contains("人民币"))
+        if (isRealBill) return false
+
+        if (PROMO_NOISE_KEYWORDS.any { body.contains(it, ignoreCase = true) }) {
+            return true
+        }
+        if ((body.contains("办理分期") || body.contains("账单分期") || body.contains("专享分期") || body.contains("消费延期")) &&
             !body.contains("到期还款日") && !body.contains("应还款额")
         ) {
             return true
         }
-        if (!isRealBill && body.contains("限时优惠")) {
+        if (body.contains("限时优惠")) {
             return true
         }
         return false
@@ -592,6 +630,8 @@ object SmsFinanceParser {
     private fun isDebitOutflowMessage(body: String): Boolean {
         if (DEBIT_NON_SPEND_KEYWORDS.any { body.contains(it, ignoreCase = true) }) return false
         if (body.contains("将于") || body.contains("存入足额") || body.contains("存入足够")) return false
+        // ABC "完成...交易人民币" format uses explicit minus sign "-" for outflows; positive amount without "-" is incoming!
+        if (body.contains("交易人民币") && !body.contains("交易人民币-")) return false
         val hasDebitContainer = body.contains("借记卡") ||
             body.contains("储蓄卡") ||
             body.contains("一卡通") ||
@@ -620,6 +660,8 @@ object SmsFinanceParser {
     }
 
     private fun classifyDebitTxType(body: String): SmsTxType {
+        // BOC "手机银行支取" (including "手机银行支取(跨行支付)") is always a mobile-banking transfer, not retail spend
+        if (body.contains("手机银行支取")) return SmsTxType.DEBIT_TRANSFER
         val hasConsumerChannel = DEBIT_CONSUMER_CHANNEL_KEYWORDS.any { body.contains(it, ignoreCase = true) }
         val hasTransferVerb = DEBIT_TRANSFER_KEYWORDS.any { body.contains(it, ignoreCase = true) }
         return if (hasTransferVerb && !hasConsumerChannel) {
@@ -630,6 +672,7 @@ object SmsFinanceParser {
     }
 
     private fun extractDebitChannelOrMerchant(body: String, txType: SmsTxType): String {
+        if (body.contains("手机银行支取") && body.contains("跨行支付")) return "手机银行跨行转账"
         DEBIT_PAREN_MERCHANT_REGEX.find(body)?.groupValues?.getOrNull(1)?.trim()?.let { inside ->
             if (inside.isNotBlank() && !inside.contains("人民币")) return inside
         }

@@ -68,6 +68,12 @@ data class ParsedRepaymentEvent(
     val linkedDebitTxKey: String? = null
 )
 
+data class ParsedIncomingCredit(
+    val amountCents: Long,
+    val eventTime: Long,
+    val cardLast4: String? = null
+)
+
 data class MergedFinanceResult(
     val bills: List<ParsedFinanceBill>,
     val transactions: List<ParsedFinanceTx>
@@ -88,6 +94,7 @@ object FinanceCrossSourceMerger {
 
     private const val TWO_DAYS_MS = 2L * 86_400_000L
     private const val ONE_DAY_MS = 86_400_000L
+    private const val FIVE_MIN_MS = 5L * 60_000L
     private const val L3_MIN_AMOUNT_CENTS = 5_000L // 50.00 CNY
     private val TRAIL_TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.US)
 
@@ -101,6 +108,7 @@ object FinanceCrossSourceMerger {
         emailBills: List<ParsedFinanceBill> = emptyList(),
         emailTransactions: List<ParsedFinanceTx> = emptyList(),
         emailRepayments: List<ParsedRepaymentEvent> = emptyList(),
+        smsIncomingCredits: List<ParsedIncomingCredit> = emptyList(),
         zoneId: ZoneId = ZoneId.systemDefault()
     ): MergedFinanceResult {
         // 1. Merge bills across SMS + Email chronologically
@@ -134,17 +142,42 @@ object FinanceCrossSourceMerger {
             applyCrossBankDebitReconciliation(billsList, debits, zoneId, consumedDebitTxKeys)
         }
 
-        // Defense #3 against double-counting: drop any debit outflow whose amount & timestamp (+-2 days)
-        // matches an explicit credit-card/loan repayment event (1-to-1 non-reusable), even if the bill
-        // was already settled by L1/L2 without needing L3!
+        // Defense #3 against double-counting:
+        // (a) Drop paired own-account self-transfers (+-5 min exact-amount outgoing + incoming credit)
+        // (b) Drop debit outflows matching an explicit credit-card/loan repayment (+-2 days, 1-to-1)
+        // (c) Drop debit outflows matching any credit-card/loan bill's exact full amount within its due window (1-to-1)
+        val usedIncomingIndices = mutableSetOf<Int>()
         val explicitRepaySignals = allRepayments
             .filter { it.kind != RepaymentKind.CROSS_BANK_DEBIT && it.amountCents > 0L }
             .sortedBy { it.eventTime }
         val usedRepayIndices = mutableSetOf<Int>()
+        val billAmountCandidates = billsList.filter {
+            it.currency == "CNY" &&
+                (it.category == BillCategory.CREDIT_CARD || it.category == BillCategory.LOAN) &&
+                it.amountCents >= 100L
+        }
+        val usedBillIndices = mutableSetOf<Int>()
 
         val filteredSmsTxs = smsTransactions.filter { tx ->
             if (!tx.txType.isDebit) return@filter true
             if (tx.dedupKey in consumedDebitTxKeys) return@filter false
+
+            // (a) Paired own-account self-transfer check (+-5 min exact amount)
+            if (tx.txType == SmsTxType.DEBIT_TRANSFER && smsIncomingCredits.isNotEmpty()) {
+                val creditIdx = smsIncomingCredits.indices.firstOrNull { idx ->
+                    if (idx in usedIncomingIndices) return@firstOrNull false
+                    val c = smsIncomingCredits[idx]
+                    c.amountCents == tx.amountCents &&
+                        kotlin.math.abs(c.eventTime - tx.txTime) <= FIVE_MIN_MS &&
+                        (c.cardLast4 == null || tx.cardLast4 == null || c.cardLast4 != tx.cardLast4)
+                }
+                if (creditIdx != null) {
+                    usedIncomingIndices += creditIdx
+                    return@filter false
+                }
+            }
+
+            // (b) Exact match against explicit repayment event (+-2 days)
             val matchedRepayIdx = explicitRepaySignals.indices.firstOrNull { idx ->
                 if (idx in usedRepayIndices) return@firstOrNull false
                 val ev = explicitRepaySignals[idx]
@@ -153,10 +186,31 @@ object FinanceCrossSourceMerger {
             }
             if (matchedRepayIdx != null) {
                 usedRepayIndices += matchedRepayIdx
-                false
-            } else {
-                true
+                return@filter false
             }
+
+            // (c) Exact match against any credit-card/loan bill amount inside its billing-to-due window
+            val isSignificantOrNonRound = tx.amountCents >= L3_MIN_AMOUNT_CENTS || (tx.amountCents % 100L != 0L)
+            if (isSignificantOrNonRound) {
+                val matchedBillIdx = billAmountCandidates.indices.firstOrNull { idx ->
+                    if (idx in usedBillIndices) return@firstOrNull false
+                    val b = billAmountCandidates[idx]
+                    if (b.amountCents != tx.amountCents) return@firstOrNull false
+                    val winStart = b.sourceDate - ONE_DAY_MS
+                    val winEnd = (b.dueDate?.plusDays(5)
+                        ?: Instant.ofEpochMilli(b.sourceDate).atZone(zoneId).toLocalDate().plusDays(35))
+                        .plusDays(1)
+                        .atStartOfDay(zoneId)
+                        .toInstant()
+                        .toEpochMilli()
+                    tx.txTime in winStart..winEnd
+                }
+                if (matchedBillIdx != null) {
+                    usedBillIndices += matchedBillIdx
+                    return@filter false
+                }
+            }
+            true
         }
 
         // 3. Cross-source transaction deduplication & enrichment

@@ -357,4 +357,58 @@ class SmsFinanceParserTest {
         assertEquals(100_000L, debitTransfers.first().amountCents)
         assertEquals("跨行转账", debitTransfers.first().merchant)
     }
+
+    @Test
+    fun classifiesBocMobileCrossBankAsTransferCancelsPairedSelfTransferAndExcludesCiticPromoBillRepay() {
+        val messages = listOf(
+            // 1. BOC mobile banking cross-bank transfer -> DEBIT_TRANSFER, NOT DEBIT_SPEND
+            RawSmsMessage(
+                id = 701L,
+                address = "95566",
+                body = "您的借记卡账户1579，于09月24日手机银行支取(跨行支付)人民币10000.00元,交易后余额5000.00【中国银行】",
+                dateMillis = millis(2026, 9, 24, 19, 2)
+            ),
+            // 2. ABC paired own-account self-transfer: outgoing -10.00 + incoming +10.00 within same minute -> BOTH excluded!
+            RawSmsMessage(
+                id = 702L,
+                address = "95599",
+                body = "【中国农业银行】张三于11月28日14:19向您尾号2877账户完成转账交易人民币10.00，余额100.00，详见掌银。",
+                dateMillis = millis(2026, 11, 28, 14, 19)
+            ),
+            RawSmsMessage(
+                id = 703L,
+                address = "95599",
+                body = "【中国农业银行】您尾号6374账户11月28日14:19向张三完成转账交易人民币-10.00，余额90.00，详见掌银。",
+                dateMillis = millis(2026, 11, 28, 14, 19)
+            ),
+            // 3. CITIC Huawei Card real bill with promo/unsubscribe footer + matching BOC online payment 591.19
+            RawSmsMessage(
+                id = 704L,
+                address = "10682407395558",
+                body = "【中信银行信用卡】您卡末2628Huawei Card本期账单人民币591.19元，最后还款日11月05日。分期限时享4折优惠！回T退订。",
+                dateMillis = millis(2026, 10, 18, 9, 21)
+            ),
+            RawSmsMessage(
+                id = 705L,
+                address = "95566",
+                body = "您的借记卡账户1579，于11月04日网上支付支取人民币591.19元,交易后余额6658.22【中国银行】",
+                dateMillis = millis(2026, 11, 4, 19, 0)
+            )
+        )
+
+        val result = SmsFinanceParser.parseBatch(messages, zone)
+        val citicBill = result.bills.firstOrNull { it.institution == "中信银行" && it.amountCents == 59119L }
+        assertTrue(citicBill != null)
+        assertTrue(citicBill!!.isPaid)
+
+        val debitSpends = result.transactions.filter { it.txType == SmsTxType.DEBIT_SPEND }
+        val debitTransfers = result.transactions.filter { it.txType == SmsTxType.DEBIT_TRANSFER }
+
+        // 591.19 BOC payment reconciled CITIC bill -> dropped from DEBIT_SPEND; 10000.00 is DEBIT_TRANSFER
+        assertEquals(0, debitSpends.size)
+        // Only 10000.00 remains in DEBIT_TRANSFER; the paired +10/-10 self-transfer is cancelled!
+        assertEquals(1, debitTransfers.size)
+        assertEquals(1_000_000L, debitTransfers.first().amountCents)
+        assertEquals("手机银行跨行转账", debitTransfers.first().merchant)
+    }
 }

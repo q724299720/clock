@@ -468,6 +468,7 @@ class SmsFinanceRepository @Inject constructor(
                 emailBills = emailBills,
                 emailTransactions = (previousEmailTxs + emailTxs),
                 emailRepayments = emailRepayments,
+                smsIncomingCredits = smsRaw.incomingCredits,
                 zoneId = zone
             )
         }
