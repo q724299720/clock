@@ -64,7 +64,8 @@ data class ParsedRepaymentEvent(
     val billMonthHint: String? = null,
     val kind: RepaymentKind,
     val sourceLabel: String,
-    val currency: String = "CNY"
+    val currency: String = "CNY",
+    val linkedDebitTxKey: String? = null
 )
 
 data class MergedFinanceResult(
@@ -128,12 +129,38 @@ object FinanceCrossSourceMerger {
         val debits = allRepayments
             .filter { it.kind == RepaymentKind.CROSS_BANK_DEBIT && it.amountCents >= 100L }
             .toMutableList()
+        val consumedDebitTxKeys = mutableSetOf<String>()
         if (debits.isNotEmpty()) {
-            applyCrossBankDebitReconciliation(billsList, debits, zoneId)
+            applyCrossBankDebitReconciliation(billsList, debits, zoneId, consumedDebitTxKeys)
+        }
+
+        // Defense #3 against double-counting: drop any debit outflow whose amount & timestamp (+-2 days)
+        // matches an explicit credit-card/loan repayment event (1-to-1 non-reusable), even if the bill
+        // was already settled by L1/L2 without needing L3!
+        val explicitRepaySignals = allRepayments
+            .filter { it.kind != RepaymentKind.CROSS_BANK_DEBIT && it.amountCents > 0L }
+            .sortedBy { it.eventTime }
+        val usedRepayIndices = mutableSetOf<Int>()
+
+        val filteredSmsTxs = smsTransactions.filter { tx ->
+            if (!tx.txType.isDebit) return@filter true
+            if (tx.dedupKey in consumedDebitTxKeys) return@filter false
+            val matchedRepayIdx = explicitRepaySignals.indices.firstOrNull { idx ->
+                if (idx in usedRepayIndices) return@firstOrNull false
+                val ev = explicitRepaySignals[idx]
+                ev.amountCents == tx.amountCents &&
+                    kotlin.math.abs(ev.eventTime - tx.txTime) <= TWO_DAYS_MS
+            }
+            if (matchedRepayIdx != null) {
+                usedRepayIndices += matchedRepayIdx
+                false
+            } else {
+                true
+            }
         }
 
         // 3. Cross-source transaction deduplication & enrichment
-        val mergedTxs = mergeTransactions(smsTransactions, emailTransactions)
+        val mergedTxs = mergeTransactions(filteredSmsTxs, emailTransactions)
 
         return MergedFinanceResult(
             bills = billsList.map { it.toImmutable() },
@@ -238,7 +265,8 @@ object FinanceCrossSourceMerger {
     private fun applyCrossBankDebitReconciliation(
         bills: List<MutableBill>,
         debits: MutableList<ParsedRepaymentEvent>,
-        zoneId: ZoneId
+        zoneId: ZoneId,
+        consumedDebitTxKeys: MutableSet<String>
     ) {
         val usedIndices = hashSetOf<Int>()
         val targetBills = bills
@@ -283,6 +311,7 @@ object FinanceCrossSourceMerger {
             if (exactIdx != null) {
                 val matched = debits[exactIdx]
                 usedIndices += exactIdx
+                matched.linkedDebitTxKey?.let { consumedDebitTxKeys += it }
                 bill.isPaid = true
                 bill.paidCents = bill.amountCents
                 bill.paidReason = if (isPartialTail) "多笔累计+借记卡尾款核销" else "借记卡同额支取核销"
@@ -317,6 +346,8 @@ object FinanceCrossSourceMerger {
                 val dB = debits[matchedPair.second]
                 usedIndices += matchedPair.first
                 usedIndices += matchedPair.second
+                dA.linkedDebitTxKey?.let { consumedDebitTxKeys += it }
+                dB.linkedDebitTxKey?.let { consumedDebitTxKeys += it }
                 bill.isPaid = true
                 bill.paidCents = bill.amountCents
                 bill.paidReason = "多笔同额支取核销"

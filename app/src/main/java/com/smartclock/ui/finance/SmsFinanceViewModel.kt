@@ -54,6 +54,31 @@ enum class FinanceTab(val label: String) {
     ANALYTICS("消费统计")
 }
 
+enum class AnalyticsScope(val label: String, val unit: String) {
+    CREDIT_SPEND("信用卡逐笔", "笔"),
+    ALL_SPEND("总消费（信+储）", "笔"),
+    DEBIT_SPEND("储蓄卡消费", "笔"),
+    BILL_SUMMARY("信用卡月账单", "期");
+
+    val supportsDebitTransferToggle: Boolean
+        get() = this == DEBIT_SPEND || this == ALL_SPEND
+
+    fun resolveTxTypes(includeDebitTransfers: Boolean): List<SmsTxType> = when (this) {
+        CREDIT_SPEND -> listOf(SmsTxType.SPEND)
+        ALL_SPEND -> if (includeDebitTransfers) {
+            listOf(SmsTxType.SPEND, SmsTxType.DEBIT_SPEND, SmsTxType.DEBIT_TRANSFER)
+        } else {
+            listOf(SmsTxType.SPEND, SmsTxType.DEBIT_SPEND)
+        }
+        DEBIT_SPEND -> if (includeDebitTransfers) {
+            listOf(SmsTxType.DEBIT_SPEND, SmsTxType.DEBIT_TRANSFER)
+        } else {
+            listOf(SmsTxType.DEBIT_SPEND)
+        }
+        BILL_SUMMARY -> listOf(SmsTxType.BILL_SUMMARY)
+    }
+}
+
 sealed interface FinanceUiEvent {
     data class Toast(val message: String) : FinanceUiEvent
     data class BillDismissed(val bill: SmsBill) : FinanceUiEvent
@@ -111,7 +136,8 @@ data class SmsFinanceUiState(
     val historyBills: List<BillRowUi> = emptyList(),
     val dismissedBills: List<BillRowUi> = emptyList(),
     val selectedCategory: BillCategory? = null,
-    val analyticsMode: SmsTxType = SmsTxType.SPEND,
+    val analyticsScope: AnalyticsScope = AnalyticsScope.CREDIT_SPEND,
+    val includeDebitTransfers: Boolean = false,
     val selectedMonth: String? = null,
     val availableMonths: List<String> = emptyList(),
     val monthlyTotals: List<MonthlySpendSummary> = emptyList(),
@@ -145,7 +171,8 @@ class SmsFinanceViewModel @Inject constructor(
 
     private val _isScanning = MutableStateFlow(false)
     private val _selectedCategory = MutableStateFlow<BillCategory?>(null)
-    private val _analyticsMode = MutableStateFlow(SmsTxType.SPEND)
+    private val _analyticsScope = MutableStateFlow(AnalyticsScope.CREDIT_SPEND)
+    private val _includeDebitTransfers = MutableStateFlow(false)
     private val _selectedMonth = MutableStateFlow<String?>(YearMonth.now().toString())
     private val _monthUserPicked = MutableStateFlow(false)
     private val _cardCycleSortMode = MutableStateFlow(CardCycleSortMode.SHORTEST_SINCE_STATEMENT)
@@ -165,8 +192,12 @@ class SmsFinanceViewModel @Inject constructor(
             .map { list -> list.filter { it.enabled && it.status == 0 }.mapTo(hashSetOf()) { it.id } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
-    private val monthlyTotalsFlow = _analyticsMode.flatMapLatest { mode ->
-        financeRepo.observeMonthlyTotals(mode)
+    private val activeTxTypesFlow = combine(_analyticsScope, _includeDebitTransfers) { scope, includeTransfers ->
+        scope.resolveTxTypes(includeTransfers)
+    }
+
+    private val monthlyTotalsFlow = activeTxTypesFlow.flatMapLatest { types ->
+        financeRepo.observeMonthlyTotalsByTypes(types)
     }
 
     private val effectiveMonthFlow = combine(
@@ -183,23 +214,23 @@ class SmsFinanceViewModel @Inject constructor(
         }
     }
 
-    private val bankSummariesFlow = combine(_analyticsMode, effectiveMonthFlow) { mode, month ->
-        mode to month
-    }.flatMapLatest { (mode, month) ->
+    private val bankSummariesFlow = combine(activeTxTypesFlow, effectiveMonthFlow) { types, month ->
+        types to month
+    }.flatMapLatest { (types, month) ->
         if (month == null) {
-            financeRepo.observeBankTotalsAll(mode)
+            financeRepo.observeBankTotalsAllByTypes(types)
         } else {
-            financeRepo.observeBankTotalsForMonth(mode, month)
+            financeRepo.observeBankTotalsForMonthByTypes(types, month)
         }
     }
 
-    private val periodTransactionsFlow = combine(_analyticsMode, effectiveMonthFlow) { mode, month ->
-        mode to month
-    }.flatMapLatest { (mode, month) ->
+    private val periodTransactionsFlow = combine(activeTxTypesFlow, effectiveMonthFlow) { types, month ->
+        types to month
+    }.flatMapLatest { (types, month) ->
         if (month == null) {
-            financeRepo.observeAllTransactions(mode)
+            financeRepo.observeAllTransactionsByTypes(types)
         } else {
-            financeRepo.observeTransactionsForMonth(mode, month)
+            financeRepo.observeTransactionsForMonthByTypes(types, month)
         }
     }
 
@@ -269,14 +300,18 @@ class SmsFinanceViewModel @Inject constructor(
         ConfigSnapshot(scanning, meta, accounts, blocked, feeMap)
     }
 
+    private val scopeSelectionFlow = combine(_analyticsScope, _includeDebitTransfers) { scope, includeTransfers ->
+        scope to includeTransfers
+    }
+
     private val analyticsFlow = combine(
-        _analyticsMode,
+        scopeSelectionFlow,
         effectiveMonthFlow,
         monthlyTotalsFlow,
         bankSummariesFlow,
         periodTransactionsFlow
-    ) { mode, effectiveMonth, monthly, banks, txs ->
-        AnalyticsSnapshot(mode, effectiveMonth, monthly, banks, txs)
+    ) { (scope, includeTransfers), effectiveMonth, monthly, banks, txs ->
+        AnalyticsSnapshot(scope, includeTransfers, effectiveMonth, monthly, banks, txs)
     }
 
     private val cardCycleFlow = combine(
@@ -300,9 +335,12 @@ class SmsFinanceViewModel @Inject constructor(
     private val deepAnalyticsInputFlow = combine(
         financeRepo.observeAllBills(),
         financeRepo.observeAllTransactions(SmsTxType.SPEND),
-        financeRepo.observeAllTransactions(SmsTxType.BILL_SUMMARY)
-    ) { allBills, allSpendTxs, allBillSummaryTxs ->
-        DeepAnalyticsInputs(allBills, allSpendTxs, allBillSummaryTxs)
+        financeRepo.observeAllTransactions(SmsTxType.BILL_SUMMARY),
+        financeRepo.observeAllTransactionsByTypes(
+            listOf(SmsTxType.SPEND, SmsTxType.DEBIT_SPEND, SmsTxType.DEBIT_TRANSFER)
+        )
+    ) { allBills, creditSpendTxs, allBillSummaryTxs, allCashSpendTxs ->
+        DeepAnalyticsInputs(allBills, creditSpendTxs, allBillSummaryTxs, allCashSpendTxs)
     }
 
     val searchResult: StateFlow<FinanceSearchResult> = combine(
@@ -311,7 +349,7 @@ class SmsFinanceViewModel @Inject constructor(
     ) { query, inputs ->
         FinanceAnalyticsEngine.searchFinanceRecords(
             query = query,
-            allTransactions = inputs.allSpendTxs,
+            allTransactions = inputs.allCashSpendTxs,
             allBills = inputs.allBills
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), FinanceSearchResult())
@@ -365,7 +403,7 @@ class SmsFinanceViewModel @Inject constructor(
             allBillSummaryTxs = deep.allBillSummaryTxs,
             selectedMonth = analytics.effectiveMonth
         )
-        val budgetReferenceSpent = if (analytics.mode == SmsTxType.SPEND && coverage.hasGap) {
+        val budgetReferenceSpent = if (analytics.scope == AnalyticsScope.CREDIT_SPEND && coverage.hasGap) {
             coverage.smartMergedTotalCents
         } else {
             totalCents
@@ -376,7 +414,7 @@ class SmsFinanceViewModel @Inject constructor(
             selectedMonth = analytics.effectiveMonth,
             today = today
         )
-        val scenes = if (analytics.mode == SmsTxType.SPEND) {
+        val scenes = if (analytics.scope != AnalyticsScope.BILL_SUMMARY) {
             FinanceAnalyticsEngine.computeSceneBreakdown(analytics.txs)
         } else {
             emptyList()
@@ -391,7 +429,8 @@ class SmsFinanceViewModel @Inject constructor(
             historyBills = bills.history,
             dismissedBills = bills.dismissed,
             selectedCategory = bills.selectedCategory,
-            analyticsMode = analytics.mode,
+            analyticsScope = analytics.scope,
+            includeDebitTransfers = analytics.includeDebitTransfers,
             selectedMonth = analytics.effectiveMonth,
             availableMonths = months,
             monthlyTotals = recent12,
@@ -496,9 +535,13 @@ class SmsFinanceViewModel @Inject constructor(
         }
     }
 
-    fun selectAnalyticsMode(mode: SmsTxType) {
-        _analyticsMode.value = mode
+    fun selectAnalyticsScope(scope: AnalyticsScope) {
+        _analyticsScope.value = scope
         _monthUserPicked.value = false
+    }
+
+    fun setIncludeDebitTransfers(include: Boolean) {
+        _includeDebitTransfers.value = include
     }
 
     fun selectMonth(month: String?) {
@@ -779,7 +822,8 @@ class SmsFinanceViewModel @Inject constructor(
     )
 
     private data class AnalyticsSnapshot(
-        val mode: SmsTxType,
+        val scope: AnalyticsScope,
+        val includeDebitTransfers: Boolean,
         val effectiveMonth: String?,
         val monthly: List<MonthlySpendSummary>,
         val banks: List<BankSpendSummary>,
@@ -795,6 +839,7 @@ class SmsFinanceViewModel @Inject constructor(
     private data class DeepAnalyticsInputs(
         val allBills: List<SmsBill>,
         val allSpendTxs: List<SmsTransaction>,
-        val allBillSummaryTxs: List<SmsTransaction>
+        val allBillSummaryTxs: List<SmsTransaction>,
+        val allCashSpendTxs: List<SmsTransaction>
     )
 }

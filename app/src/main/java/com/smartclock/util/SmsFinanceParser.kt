@@ -131,12 +131,33 @@ object SmsFinanceParser {
     )
 
     private val DEBIT_OUTFLOW_REGEX = Regex(
-        "借记卡[^。\\n]{0,30}?(?:网上支付支取|手机银行支取(?:\\([^)]*\\))?|快捷支付支取|支取)(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
+        "(?:借记卡|储蓄卡|一卡通|活期账户)[^。\\n]{0,36}?(?:网上支付支取|手机银行支取(?:\\([^)]*\\))?|快捷支付支取|消费支取|POS消费|消费支出|支付宝支出|微信支出|财付通支出|快捷支付|网上支付|跨行转账|行内转账|转账支出|网银转出|汇款|支取|支出|扣款)[^0-9\\-\\n]{0,12}?(?:人民币|RMB|￥|¥)?\\s*-?([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
     )
 
     private val BANK_ACCOUNT_OUTFLOW_REGEX = Regex(
-        "(?:您尾号\\d{4}账户|您账户\\d{4})[^。\\n]{0,40}?(?:完成支付宝交易|完成转支交易|完成微信交易|完成跨行支付|完成转账交易|支出)[^0-9\\-\\n]{0,12}?-?([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
+        "(?:您尾号\\d{4}(?:的)?(?:储蓄卡|借记卡)?(?:账户|卡)|您账户\\d{4}|尾号(?:为)?\\d{4}(?:的)?(?:储蓄卡|借记卡)?(?:账户|卡))[^。\\n]{0,44}?(?:完成支付宝交易|完成微信交易|完成财付通交易|完成快捷支付|完成网上支付|完成POS消费|完成消费交易|完成美团交易|完成京东交易|完成云闪付|完成转支交易|完成跨行支付|完成转账交易|快捷支付支出(?:\\([^)]*\\))?|网上支付支出(?:\\([^)]*\\))?|消费支出(?:\\([^)]*\\))?|支出\\([^)]*\\)|快捷支付|网上支付|财付通支出|支付宝支出|微信支出|跨行转账|行内转账|转账支出|网银转出|手机银行支取|支取|支出)[^0-9\\-\\n]{0,14}?(?:人民币|RMB|￥|¥)?\\s*-?([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
     )
+
+    private val DEBIT_NON_SPEND_KEYWORDS = listOf(
+        "信用卡", "账单", "到期还款日", "最后还款日", "还款日",
+        "短信通知服务费", "短信服务费", "账户管理费", "年费",
+        "自动收利息", "自动扣收利息", "贷款自动扣款", "还贷", "借款合同",
+        "收入", "转入", "工资", "代发", "存入", "结息", "利息入账", "分红", "报销",
+        "理财", "基金", "定期存款", "大额存单", "朝朝宝", "余额宝转入", "零钱通转入", "申购",
+        "取现", "提现", "ATM取款", "现金支取", "人民币+", "RMB+"
+    )
+
+    private val DEBIT_TRANSFER_KEYWORDS = listOf(
+        "转支交易", "跨行转账", "行内转账", "转账支出", "转账交易",
+        "手机银行支取", "网银转出", "跨行汇款", "汇款", "转出"
+    )
+
+    private val DEBIT_CONSUMER_CHANNEL_KEYWORDS = listOf(
+        "支付宝", "微信", "财付通", "快捷支付", "网上支付", "POS",
+        "消费", "云闪付", "美团", "京东", "扫码", "缴费", "ETC", "跨行支付"
+    )
+
+    private val DEBIT_PAREN_MERCHANT_REGEX = Regex("(?:支出|消费|支付)\\(([^()]{2,20})\\)")
 
     private val RECHARGE_SUCCESS_REGEX = Regex(
         "(?:已成功充值|充值成功|交费成功|缴费成功)[^0-9\\n]{0,10}?(?:人民币|RMB|￥|¥)?\\s*([0-9][0-9,]*(?:\\.\\d{1,2})?)\\s*元?"
@@ -286,24 +307,47 @@ object SmsFinanceParser {
             )
         }
 
-        // 5. Cross-bank debit card / account outflow (for L3 exact-amount & partial-tail matching,
-        // e.g. BOC debit 1579 or ABC account 5772 Alipay "-37.73")
-        if ((body.contains("借记卡") && body.contains("支取") && !body.contains("短信通知服务费")) ||
-            (!body.contains("信用卡") && (body.contains("完成支付宝交易人民币-") || body.contains("完成转支交易人民币-") || body.contains("完成微信交易人民币-") || body.contains("完成转账交易人民币-")))
-        ) {
+        // 5. Debit card / bank account outflow:
+        //    - Serves BOTH as L3 cross-bank repayment candidate (reconciliation)
+        //    - AND as DEBIT_SPEND / DEBIT_TRANSFER transaction (FinanceCrossSourceMerger automatically drops
+        //      any debit outflow that was actually used to repay a credit card or loan bill!).
+        if (isBankInstitution(institution) && isDebitOutflowMessage(body)) {
             val amt = (DEBIT_OUTFLOW_REGEX.find(body) ?: BANK_ACCOUNT_OUTFLOW_REGEX.find(body))
                 ?.groupValues?.getOrNull(1)?.let(::parseAmountCents)
-            if (amt != null && amt >= 100L) {
-                return SmsParseOutcome(
-                    repayment = ParsedRepaymentEvent(
+            if (amt != null && amt > 0L) {
+                val txType = classifyDebitTxType(body)
+                val merchant = extractDebitChannelOrMerchant(body, txType)
+                val txMonth = YearMonth.from(smsDate).toString()
+                val fiveMinBucket = sms.dateMillis / 300_000L
+                val dedupKey = "debit|${txType.code}|$institution|${cardLast4.orEmpty()}|$amt|$fiveMinBucket"
+                val summaryPrefix = if (txType == SmsTxType.DEBIT_TRANSFER) "储蓄卡转账" else "储蓄卡"
+                val debitTx = ParsedFinanceTx(
+                    dedupKey = dedupKey,
+                    sourceId = sms.id,
+                    bankName = institution,
+                    cardLast4 = cardLast4,
+                    amountCents = amt,
+                    txTime = sms.dateMillis,
+                    txMonth = txMonth,
+                    txType = txType,
+                    source = FinanceDataSource.SMS,
+                    summary = "$summaryPrefix · $merchant ${formatYuanPlain(amt)}元",
+                    merchant = merchant
+                )
+                val repaymentCandidate = if (amt >= 100L) {
+                    ParsedRepaymentEvent(
                         institution = null,
                         cardLast4 = cardLast4,
                         amountCents = amt,
                         eventTime = sms.dateMillis,
                         kind = RepaymentKind.CROSS_BANK_DEBIT,
-                        sourceLabel = "借记卡同额支取核销"
+                        sourceLabel = "借记卡同额支取核销",
+                        linkedDebitTxKey = dedupKey
                     )
-                )
+                } else {
+                    null
+                }
+                return SmsParseOutcome(spendTx = debitTx, repayment = repaymentCandidate)
             }
             return SmsParseOutcome()
         }
@@ -537,6 +581,78 @@ object SmsFinanceParser {
     }
 
     private fun isCreditCardBank(institution: String): Boolean = institution in CREDIT_CARD_BANKS
+
+    private fun isBankInstitution(institution: String): Boolean =
+        institution in CREDIT_CARD_BANKS ||
+            institution == "浙江农信" ||
+            institution.contains("银行") ||
+            institution.contains("农商") ||
+            institution.contains("农信")
+
+    private fun isDebitOutflowMessage(body: String): Boolean {
+        if (DEBIT_NON_SPEND_KEYWORDS.any { body.contains(it, ignoreCase = true) }) return false
+        if (body.contains("将于") || body.contains("存入足额") || body.contains("存入足够")) return false
+        val hasDebitContainer = body.contains("借记卡") ||
+            body.contains("储蓄卡") ||
+            body.contains("一卡通") ||
+            body.contains("活期账户") ||
+            body.contains("您尾号") ||
+            body.contains("您账户") ||
+            body.contains("尾号")
+        if (!hasDebitContainer) return false
+        val hasOutflowVerb = body.contains("支取") ||
+            body.contains("支出") ||
+            body.contains("消费") ||
+            body.contains("快捷支付") ||
+            body.contains("网上支付") ||
+            body.contains("完成支付宝交易") ||
+            body.contains("完成微信交易") ||
+            body.contains("完成财付通交易") ||
+            body.contains("完成转支交易") ||
+            body.contains("完成转账交易") ||
+            body.contains("完成跨行支付") ||
+            body.contains("跨行转账") ||
+            body.contains("行内转账") ||
+            body.contains("网银转出") ||
+            body.contains("汇款") ||
+            body.contains("扣款")
+        return hasOutflowVerb
+    }
+
+    private fun classifyDebitTxType(body: String): SmsTxType {
+        val hasConsumerChannel = DEBIT_CONSUMER_CHANNEL_KEYWORDS.any { body.contains(it, ignoreCase = true) }
+        val hasTransferVerb = DEBIT_TRANSFER_KEYWORDS.any { body.contains(it, ignoreCase = true) }
+        return if (hasTransferVerb && !hasConsumerChannel) {
+            SmsTxType.DEBIT_TRANSFER
+        } else {
+            SmsTxType.DEBIT_SPEND
+        }
+    }
+
+    private fun extractDebitChannelOrMerchant(body: String, txType: SmsTxType): String {
+        DEBIT_PAREN_MERCHANT_REGEX.find(body)?.groupValues?.getOrNull(1)?.trim()?.let { inside ->
+            if (inside.isNotBlank() && !inside.contains("人民币")) return inside
+        }
+        return when {
+            body.contains("支付宝") -> "支付宝"
+            body.contains("微信") -> "微信支付"
+            body.contains("财付通") -> "财付通"
+            body.contains("美团") -> "美团"
+            body.contains("京东") -> "京东"
+            body.contains("ETC", ignoreCase = true) -> "ETC"
+            body.contains("云闪付") -> "云闪付"
+            body.contains("POS", ignoreCase = true) -> "POS消费"
+            body.contains("网上支付") -> "网上支付"
+            body.contains("快捷支付") -> "快捷支付"
+            body.contains("跨行转账") -> "跨行转账"
+            body.contains("行内转账") -> "行内转账"
+            body.contains("转支") || body.contains("转账") -> "转账支出"
+            body.contains("手机银行") -> "手机银行转出"
+            body.contains("汇款") -> "汇款转出"
+            txType == SmsTxType.DEBIT_TRANSFER -> "银行转账"
+            else -> "储蓄卡消费"
+        }
+    }
 
     private fun isCreditCardBillMessage(body: String): Boolean {
         if (DEBIT_ONLY_KEYWORDS.any { body.contains(it) }) return false

@@ -20,8 +20,12 @@ enum class BillCategory(val code: String, val label: String) {
 }
 
 enum class SmsTxType(val code: String, val label: String) {
-    SPEND("SPEND", "逐笔消费"),
-    BILL_SUMMARY("BILL_SUMMARY", "月度账单")
+    SPEND("SPEND", "信用卡逐笔"),
+    DEBIT_SPEND("DEBIT_SPEND", "储蓄卡消费"),
+    DEBIT_TRANSFER("DEBIT_TRANSFER", "储蓄卡转账"),
+    BILL_SUMMARY("BILL_SUMMARY", "信用卡月账单");
+
+    val isDebit: Boolean get() = this == DEBIT_SPEND || this == DEBIT_TRANSFER
 }
 
 enum class FinanceDataSource(val code: String, val label: String) {

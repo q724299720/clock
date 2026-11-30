@@ -190,6 +190,31 @@ class SmsFinanceRepository @Inject constructor(
             list.map { it.toDomain() }
         }
 
+    fun observeMonthlyTotalsByTypes(txTypes: List<SmsTxType>): Flow<List<MonthlySpendSummary>> =
+        dao.observeMonthlyTotalsByTypes(txTypes.map { it.code }).map { rows ->
+            rows.map(MonthlySpendRow::toDomain)
+        }
+
+    fun observeBankTotalsForMonthByTypes(txTypes: List<SmsTxType>, txMonth: String): Flow<List<BankSpendSummary>> =
+        dao.observeBankTotalsForMonthByTypes(txTypes.map { it.code }, txMonth).map { rows ->
+            rows.map(BankSpendRow::toDomain)
+        }
+
+    fun observeBankTotalsAllByTypes(txTypes: List<SmsTxType>): Flow<List<BankSpendSummary>> =
+        dao.observeBankTotalsAllByTypes(txTypes.map { it.code }).map { rows ->
+            rows.map(BankSpendRow::toDomain)
+        }
+
+    fun observeTransactionsForMonthByTypes(txTypes: List<SmsTxType>, txMonth: String): Flow<List<SmsTransaction>> =
+        dao.observeTransactionsForMonthByTypes(txTypes.map { it.code }, txMonth).map { list ->
+            list.map { it.toDomain() }
+        }
+
+    fun observeAllTransactionsByTypes(txTypes: List<SmsTxType>): Flow<List<SmsTransaction>> =
+        dao.observeAllTransactionsByTypes(txTypes.map { it.code }).map { list ->
+            list.map { it.toDomain() }
+        }
+
     // --- Credit Card Billing-Day Profiles & Best-Card-Today Ranking ---
 
     fun observeCreditCardProfiles(): Flow<List<CreditCardProfile>> =

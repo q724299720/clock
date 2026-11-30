@@ -636,7 +636,7 @@ fun AllInSpendBreakdownCard(
 @Composable
 fun InteractiveMonthlyBarChartCard(
     monthlyTotals: List<MonthlySpendSummary>,
-    mode: SmsTxType,
+    unit: String,
     selectedMonth: String?,
     monthlyAvgCents: Long,
     monthlyBudgetCents: Long,
@@ -795,7 +795,6 @@ fun InteractiveMonthlyBarChartCard(
 
             // Selected month quick summary line
             val activeRow = chronological.firstOrNull { it.txMonth == selectedMonth } ?: chronological.last()
-            val unit = if (mode == SmsTxType.SPEND) "笔" else "期"
             Text(
                 text = "当前选中 ${activeRow.txMonth}：${formatYuan(activeRow.totalCents)} · ${activeRow.txCount} $unit",
                 style = MaterialTheme.typography.labelMedium,
@@ -879,7 +878,7 @@ fun SpendDistributionCard(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = timeText,
+                                        text = "$timeText · ${txCardKindLabel(tx.txType)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1208,7 +1207,7 @@ fun FinanceSearchSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = timeStr,
+                                    text = "$timeStr · ${txCardKindLabel(tx.txType)}${tx.cardLast4?.let { " · 尾号$it" }.orEmpty()}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1342,6 +1341,13 @@ private fun AnalyticsMetricBox(
             )
         }
     }
+}
+
+private fun txCardKindLabel(txType: SmsTxType): String = when (txType) {
+    SmsTxType.SPEND -> "信用卡"
+    SmsTxType.DEBIT_SPEND -> "储蓄卡"
+    SmsTxType.DEBIT_TRANSFER -> "储蓄卡转账"
+    SmsTxType.BILL_SUMMARY -> "月账单"
 }
 
 @Composable

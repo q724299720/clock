@@ -122,6 +122,57 @@ interface SmsFinanceDao {
     )
     fun observeAllTransactions(txType: String): Flow<List<SmsTransactionEntity>>
 
+    @Query(
+        """
+        SELECT txMonth, SUM(amountCents) AS totalCents, COUNT(*) AS txCount
+        FROM sms_transactions
+        WHERE txType IN (:txTypes) AND currency = 'CNY'
+        GROUP BY txMonth
+        ORDER BY txMonth DESC
+        """
+    )
+    fun observeMonthlyTotalsByTypes(txTypes: List<String>): Flow<List<MonthlySpendRow>>
+
+    @Query(
+        """
+        SELECT bankName, SUM(amountCents) AS totalCents, COUNT(*) AS txCount
+        FROM sms_transactions
+        WHERE txType IN (:txTypes) AND txMonth = :txMonth AND currency = 'CNY'
+        GROUP BY bankName
+        ORDER BY totalCents DESC, txCount DESC
+        """
+    )
+    fun observeBankTotalsForMonthByTypes(txTypes: List<String>, txMonth: String): Flow<List<BankSpendRow>>
+
+    @Query(
+        """
+        SELECT bankName, SUM(amountCents) AS totalCents, COUNT(*) AS txCount
+        FROM sms_transactions
+        WHERE txType IN (:txTypes) AND currency = 'CNY'
+        GROUP BY bankName
+        ORDER BY totalCents DESC, txCount DESC
+        """
+    )
+    fun observeBankTotalsAllByTypes(txTypes: List<String>): Flow<List<BankSpendRow>>
+
+    @Query(
+        """
+        SELECT * FROM sms_transactions
+        WHERE txType IN (:txTypes) AND txMonth = :txMonth AND currency = 'CNY'
+        ORDER BY txTime DESC
+        """
+    )
+    fun observeTransactionsForMonthByTypes(txTypes: List<String>, txMonth: String): Flow<List<SmsTransactionEntity>>
+
+    @Query(
+        """
+        SELECT * FROM sms_transactions
+        WHERE txType IN (:txTypes) AND currency = 'CNY'
+        ORDER BY txTime DESC
+        """
+    )
+    fun observeAllTransactionsByTypes(txTypes: List<String>): Flow<List<SmsTransactionEntity>>
+
     @Query("SELECT * FROM sms_transactions")
     suspend fun getAllTransactions(): List<SmsTransactionEntity>
 

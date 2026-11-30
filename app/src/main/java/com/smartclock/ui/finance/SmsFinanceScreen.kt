@@ -67,6 +67,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -381,10 +382,11 @@ fun SmsFinanceScreen(
                         },
                         onEditFeeTarget = { bank -> feeTargetBank = bank },
                         onCalibrateCard = { profile -> editingCardProfile = profile },
-                        onSelectMode = { mode ->
+                        onSelectScope = { scope ->
                             expandedBank = null
-                            vm.selectAnalyticsMode(mode)
+                            vm.selectAnalyticsScope(scope)
                         },
+                        onToggleIncludeTransfers = vm::setIncludeDebitTransfers,
                         onStepMonth = { delta ->
                             expandedBank = null
                             vm.stepMonth(delta)
@@ -1310,7 +1312,8 @@ private fun AnalyticsTabContent(
     onToggleBank: (String) -> Unit,
     onEditFeeTarget: (String) -> Unit,
     onCalibrateCard: (CreditCardProfile) -> Unit,
-    onSelectMode: (SmsTxType) -> Unit,
+    onSelectScope: (AnalyticsScope) -> Unit,
+    onToggleIncludeTransfers: (Boolean) -> Unit,
     onStepMonth: (Int) -> Unit,
     onSelectMonth: (String?) -> Unit,
     onOpenSubDetail: (SmsBill) -> Unit,
@@ -1341,51 +1344,89 @@ private fun AnalyticsTabContent(
         }
 
         item(key = "analytics_mode") {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SmsTxType.entries.forEach { mode ->
-                        val selected = state.analyticsMode == mode
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onSelectMode(mode) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                            )
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 9.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (mode == SmsTxType.SPEND) "逐笔消费（含次数）" else "月度账单汇总",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AnalyticsScope.entries.chunked(2).forEach { rowScopes ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowScopes.forEach { scope ->
+                            val selected = state.analyticsScope == scope
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onSelectScope(scope) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
                                 )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = scope.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
                 }
+                if (state.analyticsScope.supportsDebitTransferToggle) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleIncludeTransfers(!state.includeDebitTransfers) }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "包含储蓄卡对外转账",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "跨行转账 / 手机银行转出（已自动剔除还信用卡与还贷）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = state.includeDebitTransfers,
+                                onCheckedChange = onToggleIncludeTransfers
+                            )
+                        }
+                    }
+                }
                 Text(
-                    text = if (state.analyticsMode == SmsTxType.SPEND) {
-                        "已自动融合短信实时消费与电子账单明细（跨源去重，不重复统计）"
-                    } else {
-                        "按各银行每月信用卡账单金额汇总（覆盖所有发送月账单的银行）"
+                    text = when (state.analyticsScope) {
+                        AnalyticsScope.CREDIT_SPEND -> "已自动融合短信实时刷卡与电子账单明细（跨源去重，不含储蓄卡）"
+                        AnalyticsScope.ALL_SPEND -> "合并统计信用卡与储蓄卡消费，已自动剔除储蓄卡还信用卡/还贷重复扣款"
+                        AnalyticsScope.DEBIT_SPEND -> "统计各银行储蓄卡/借记卡日常支付（支付宝、微信、网上支付等），已排除收入、理财与还信用卡"
+                        AnalyticsScope.BILL_SUMMARY -> "按各银行每月信用卡账单金额汇总（覆盖所有发送月账单的银行）"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1412,7 +1453,7 @@ private fun AnalyticsTabContent(
         item(key = "spend_hero") {
             SpendHeroCard(
                 selectedMonth = state.selectedMonth,
-                mode = state.analyticsMode,
+                scope = state.analyticsScope,
                 totalCents = state.periodTotalCents,
                 txCount = state.periodTxCount,
                 bankCount = state.bankSummaries.size,
@@ -1432,11 +1473,13 @@ private fun AnalyticsTabContent(
         }
 
         // #4: Itemized Spend vs Monthly Statement Coverage Diagnosis
-        if (state.analyticsMode == SmsTxType.SPEND && state.coverageDiagnosis.hasGap) {
+        if ((state.analyticsScope == AnalyticsScope.CREDIT_SPEND || state.analyticsScope == AnalyticsScope.ALL_SPEND) &&
+            state.coverageDiagnosis.hasGap
+        ) {
             item(key = "coverage_diagnosis_card") {
                 CoverageDiagnosisCard(
                     diagnosis = state.coverageDiagnosis,
-                    onSwitchToBillSummary = { onSelectMode(SmsTxType.BILL_SUMMARY) }
+                    onSwitchToBillSummary = { onSelectScope(AnalyticsScope.BILL_SUMMARY) }
                 )
             }
         }
@@ -1463,7 +1506,7 @@ private fun AnalyticsTabContent(
             item(key = "interactive_bar_chart") {
                 InteractiveMonthlyBarChartCard(
                     monthlyTotals = state.monthlyTotals,
-                    mode = state.analyticsMode,
+                    unit = state.analyticsScope.unit,
                     selectedMonth = state.selectedMonth,
                     monthlyAvgCents = state.annualInsight.monthlyAvgCents,
                     monthlyBudgetCents = state.scanMeta.monthlyBudgetCents,
@@ -1477,7 +1520,7 @@ private fun AnalyticsTabContent(
             item(key = "annual_insight_card") {
                 AnnualInsightCard(
                     insight = state.annualInsight,
-                    mode = state.analyticsMode
+                    scope = state.analyticsScope
                 )
             }
         }
@@ -1501,7 +1544,11 @@ private fun AnalyticsTabContent(
 
         item(key = "bank_breakdown_title") {
             Text(
-                text = "各银行信用卡统计与免年费进度",
+                text = when (state.analyticsScope) {
+                    AnalyticsScope.DEBIT_SPEND -> "各银行储蓄卡消费统计"
+                    AnalyticsScope.ALL_SPEND -> "各银行总消费统计（信用卡 + 储蓄卡）"
+                    else -> "各银行信用卡统计与免年费进度"
+                },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -1516,7 +1563,11 @@ private fun AnalyticsTabContent(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 ) {
                     Text(
-                        text = "当前时间范围暂无信用卡消费记录，可切换统计维度或绑定 QQ 邮箱获取完整电子账单明细。",
+                        text = if (state.analyticsScope == AnalyticsScope.DEBIT_SPEND) {
+                            "当前时间范围暂无储蓄卡消费记录，可点右上角刷新重新扫描短信，或开启上方「包含储蓄卡对外转账」。"
+                        } else {
+                            "当前时间范围暂无消费记录，可切换统计维度或绑定邮箱获取完整电子账单明细。"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(20.dp)
@@ -1524,12 +1575,17 @@ private fun AnalyticsTabContent(
                 }
             }
         } else {
-            items(state.bankSummaries, key = { "bank_${it.bankName}" }) { bank ->
-                val cycleAdvice = adviceByBank[bank.bankName]
+            items(state.bankSummaries, key = { "bank_${state.analyticsScope.name}_${it.bankName}" }) { bank ->
+                val showCreditExtras = state.analyticsScope != AnalyticsScope.DEBIT_SPEND &&
+                    (state.analyticsScope != AnalyticsScope.ALL_SPEND ||
+                        adviceByBank[bank.bankName] != null ||
+                        state.bankFeeProgressMap[bank.bankName] != null)
+                val cycleAdvice = if (showCreditExtras) adviceByBank[bank.bankName] else null
                 BankSpendCard(
                     summary = bank,
-                    mode = state.analyticsMode,
-                    feeProgress = state.bankFeeProgressMap[bank.bankName],
+                    scope = state.analyticsScope,
+                    showCreditCardMeta = showCreditExtras,
+                    feeProgress = if (showCreditExtras) state.bankFeeProgressMap[bank.bankName] else null,
                     cycleAdvice = cycleAdvice,
                     totalPeriodCents = state.periodTotalCents.coerceAtLeast(1L),
                     maxBankCents = maxBankCents,
@@ -1556,7 +1612,7 @@ private fun AnalyticsTabContent(
             item(key = "monthly_trend_card") {
                 MonthlyTrendCard(
                     monthlyTotals = state.monthlyTotals,
-                    mode = state.analyticsMode,
+                    scope = state.analyticsScope,
                     selectedMonth = state.selectedMonth,
                     maxMonthCents = maxMonthCents,
                     onSelectMonth = { onSelectMonth(it) }
@@ -1569,7 +1625,7 @@ private fun AnalyticsTabContent(
 @Composable
 private fun AnnualInsightCard(
     insight: AnnualSpendInsight,
-    mode: SmsTxType
+    scope: AnalyticsScope
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1622,7 +1678,7 @@ private fun AnnualInsightCard(
                     modifier = Modifier.weight(1f)
                 )
                 InsightMetricTile(
-                    label = if (mode == SmsTxType.SPEND) "单笔均价 (${insight.totalTxCount12m}笔)" else "单期均额 (${insight.totalTxCount12m}期)",
+                    label = if (scope == AnalyticsScope.BILL_SUMMARY) "单期均额 (${insight.totalTxCount12m}期)" else "单笔均价 (${insight.totalTxCount12m}笔)",
                     value = formatYuan(insight.avgPerTxCents),
                     modifier = Modifier.weight(1f)
                 )
@@ -1831,7 +1887,7 @@ private fun PeriodSelectorBar(
 @Composable
 private fun SpendHeroCard(
     selectedMonth: String?,
-    mode: SmsTxType,
+    scope: AnalyticsScope,
     totalCents: Long,
     txCount: Int,
     bankCount: Int,
@@ -1863,7 +1919,7 @@ private fun SpendHeroCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${formatMonthLabel(selectedMonth)} · ${mode.label}",
+                    text = "${formatMonthLabel(selectedMonth)} · ${scope.label}",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
                     maxLines = 1,
@@ -1898,7 +1954,7 @@ private fun SpendHeroCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (mode == SmsTxType.SPEND) "付款 $txCount 笔" else "账单 $txCount 期",
+                    text = if (scope == AnalyticsScope.BILL_SUMMARY) "账单 $txCount 期" else "付款 $txCount 笔",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.92f)
                 )
@@ -1915,7 +1971,8 @@ private fun SpendHeroCard(
 @Composable
 private fun BankSpendCard(
     summary: BankSpendSummary,
-    mode: SmsTxType,
+    scope: AnalyticsScope,
+    showCreditCardMeta: Boolean,
     feeProgress: BankFeeProgressUi?,
     cycleAdvice: CreditCardCycleAdvice?,
     totalPeriodCents: Long,
@@ -1926,13 +1983,15 @@ private fun BankSpendCard(
     onEditFeeTarget: () -> Unit,
     onCalibrateCycle: (() -> Unit)?
 ) {
-    val unit = if (mode == SmsTxType.SPEND) "笔" else "期"
+    val unit = scope.unit
     val sharePct = remember(summary.totalCents, totalPeriodCents) {
         (summary.totalCents * 100.0 / totalPeriodCents).coerceIn(0.0, 100.0)
     }
     val barFraction = remember(summary.totalCents, maxBankCents) {
         (summary.totalCents.toFloat() / maxBankCents.toFloat()).coerceIn(0.04f, 1f)
     }
+    val isPureDebitCard = scope == AnalyticsScope.DEBIT_SPEND ||
+        (transactions.isNotEmpty() && transactions.all { it.txType.isDebit })
 
     Surface(
         modifier = Modifier
@@ -1971,11 +2030,29 @@ private fun BankSpendCard(
                         }
                     }
                     Column {
-                        Text(
-                            text = summary.bankName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = summary.bankName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (isPureDebitCard) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xFF0E8A5F).copy(alpha = 0.12f)
+                                ) {
+                                    Text(
+                                        text = "储蓄卡",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF0E8A5F),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
                         val avgCents = if (summary.txCount > 0) summary.totalCents / summary.txCount else 0L
                         Text(
                             text = String.format(
@@ -2025,55 +2102,57 @@ private fun BankSpendCard(
                 )
             }
 
-            // #4: Annual-Fee Waiver Swipe Progress Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onEditFeeTarget)
-                    .padding(vertical = 2.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val target = feeProgress?.targetSwipes ?: 0
-                val swipes = feeProgress?.swipesThisYear ?: 0
-                val year = feeProgress?.year ?: LocalDate.now().year
-                val feeLabel = when {
-                    target <= 0 -> "${year}年已刷 $swipes 笔 · 设免年费目标"
-                    swipes >= target -> "${year}年已刷 $swipes/$target 笔 · 已免年费 ✓"
-                    else -> "${year}年已刷 $swipes/$target 笔 · 还差 ${target - swipes} 笔免年费"
-                }
+            // #4: Annual-Fee Waiver Swipe Progress Row (credit card banks only)
+            if (showCreditCardMeta) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onEditFeeTarget)
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = if (target > 0 && swipes >= target) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    val target = feeProgress?.targetSwipes ?: 0
+                    val swipes = feeProgress?.swipesThisYear ?: 0
+                    val year = feeProgress?.year ?: LocalDate.now().year
+                    val feeLabel = when {
+                        target <= 0 -> "${year}年已刷 $swipes 笔 · 设免年费目标"
+                        swipes >= target -> "${year}年已刷 $swipes/$target 笔 · 已免年费 ✓"
+                        else -> "${year}年已刷 $swipes/$target 笔 · 还差 ${target - swipes} 笔免年费"
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (target > 0 && swipes >= target) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = feeLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (target > 0 && swipes >= target) {
+                                MaterialTheme.colorScheme.primary
+                            } else if (target > 0) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = if (target > 0) FontWeight.Medium else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Text(
-                        text = feeLabel,
+                        text = if (target > 0) "修改" else "设置",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (target > 0 && swipes >= target) {
-                            MaterialTheme.colorScheme.primary
-                        } else if (target > 0) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        fontWeight = if (target > 0) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
-                Text(
-                    text = if (target > 0) "修改" else "设置",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
             }
 
             if (cycleAdvice != null && onCalibrateCycle != null) {
@@ -2137,8 +2216,14 @@ private fun BankSpendCard(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val kindTag = when (tx.txType) {
+                                    SmsTxType.DEBIT_SPEND -> "储蓄卡"
+                                    SmsTxType.DEBIT_TRANSFER -> "储蓄卡转账"
+                                    SmsTxType.SPEND -> "信用卡"
+                                    SmsTxType.BILL_SUMMARY -> "月账单"
+                                }
                                 Text(
-                                    text = "$timeText · ${tx.source.label}",
+                                    text = "$timeText · $kindTag · ${tx.source.label}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2166,12 +2251,12 @@ private fun BankSpendCard(
 @Composable
 private fun MonthlyTrendCard(
     monthlyTotals: List<MonthlySpendSummary>,
-    mode: SmsTxType,
+    scope: AnalyticsScope,
     selectedMonth: String?,
     maxMonthCents: Long,
     onSelectMonth: (String) -> Unit
 ) {
-    val unit = if (mode == SmsTxType.SPEND) "笔" else "期"
+    val unit = scope.unit
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),

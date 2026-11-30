@@ -282,4 +282,79 @@ class SmsFinanceParserTest {
         assertEquals("山姆会员商店", tx.merchant)
         assertEquals(9950L, tx.amountCents)
     }
+
+    @Test
+    fun parsesDebitSpendAndTransferWhileExcludingRepaymentsAndIncome() {
+        val messages = listOf(
+            // Genuine debit card consumer spend (ABC Alipay)
+            RawSmsMessage(
+                id = 601L,
+                address = "95599",
+                body = "【中国农业银行】您尾号5772账户11月25日12:10完成支付宝交易人民币-45.50，余额1189.06。",
+                dateMillis = millis(2026, 11, 25, 12, 10)
+            ),
+            // Genuine debit card consumer spend (BOC online payment)
+            RawSmsMessage(
+                id = 602L,
+                address = "95566",
+                body = "【中国银行】您的借记卡账户1579，于11月26日网上支付支取人民币128.00元，交易后余额3200.00元。",
+                dateMillis = millis(2026, 11, 26, 14, 20)
+            ),
+            // Genuine debit card transfer (BOC mobile banking cross-bank transfer) -> DEBIT_TRANSFER
+            RawSmsMessage(
+                id = 603L,
+                address = "95566",
+                body = "【中国银行】您的借记卡账户1579，于11月26日手机银行支取(跨行转账)人民币1000.00元，交易后余额2200.00元。",
+                dateMillis = millis(2026, 11, 26, 15, 0)
+            ),
+            // Income / salary -> must be ignored
+            RawSmsMessage(
+                id = 604L,
+                address = "95599",
+                body = "【中国农业银行】您尾号5772账户11月25日完成工资收入人民币+12000.00，余额13189.06。",
+                dateMillis = millis(2026, 11, 25, 9, 0)
+            ),
+            // Wealth / SMS service fee -> must be ignored
+            RawSmsMessage(
+                id = 605L,
+                address = "95566",
+                body = "【中国银行】您的借记卡账户1579，于11月26日扣收短信通知服务费支取人民币2.00元。",
+                dateMillis = millis(2026, 11, 26, 8, 0)
+            ),
+            // Credit card bill + direct repayment + matching debit outflow on same day -> debit must NOT be double-counted!
+            RawSmsMessage(
+                id = 606L,
+                address = "95574",
+                body = "【宁波银行】您尾号0103信用卡本期账单应还款额500.00元，到期还款日11月28日。",
+                dateMillis = millis(2026, 11, 10, 9, 0)
+            ),
+            RawSmsMessage(
+                id = 607L,
+                address = "95574",
+                body = "【宁波银行】您尾号0103的信用卡还款人民币500.00元，本期账单已还清。",
+                dateMillis = millis(2026, 11, 27, 10, 5)
+            ),
+            RawSmsMessage(
+                id = 608L,
+                address = "95599",
+                body = "【中国农业银行】您尾号5772账户11月27日10:04完成支付宝交易人民币-500.00，余额689.06。",
+                dateMillis = millis(2026, 11, 27, 10, 4)
+            )
+        )
+
+        val result = SmsFinanceParser.parseBatch(messages, zone)
+        val debitSpends = result.transactions.filter { it.txType == SmsTxType.DEBIT_SPEND }
+        val debitTransfers = result.transactions.filter { it.txType == SmsTxType.DEBIT_TRANSFER }
+
+        // Only 45.50 (ABC Alipay) and 128.00 (BOC online payment) remain; 500.00 repayment, salary, and fee are excluded!
+        assertEquals(2, debitSpends.size)
+        assertEquals(setOf(4550L, 12800L), debitSpends.map { it.amountCents }.toSet())
+        assertEquals("支付宝", debitSpends.first { it.amountCents == 4550L }.merchant)
+        assertEquals("网上支付", debitSpends.first { it.amountCents == 12800L }.merchant)
+
+        // 1000.00 mobile transfer goes into DEBIT_TRANSFER
+        assertEquals(1, debitTransfers.size)
+        assertEquals(100_000L, debitTransfers.first().amountCents)
+        assertEquals("跨行转账", debitTransfers.first().merchant)
+    }
 }
